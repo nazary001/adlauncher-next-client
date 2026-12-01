@@ -597,21 +597,30 @@ function ChangeAllPanel({ cards, names, advertiserOptions, configs, landings, id
         {group(
           "videos",
           "Creatives",
-          plural(draft.videoFiles.length, "video"),
-          <>
-            <div className="flex flex-wrap gap-1.5">
-              {draft.videoFiles.map((f) => (
-                <span key={f.id} title={f.name} className="inline-flex max-w-[190px] items-center gap-1 rounded-md border border-line bg-surface2 px-1.5 py-0.5 font-mono text-[10.5px] text-dim">
-                  <FilmIcon className="h-3 w-3 shrink-0 text-faint" />
-                  <span className="truncate">{f.name}</span>
-                </span>
-              ))}
-            </div>
-            <p className={hint}>
-              Every picked campaign gets these {plural(draft.videoFiles.length, "video")} in place of its own. They are campaign {seedNo}&apos;s — pick another one in “Start from” to copy its videos instead. Nothing is uploaded twice.
+          draft.videoFiles.length > 0 ? plural(draft.videoFiles.length, "video") : "no videos — removes them",
+          draft.videoFiles.length > 0 ? (
+            <>
+              <div className="flex flex-wrap gap-1.5">
+                {draft.videoFiles.map((f) => (
+                  <span key={f.id} title={f.name} className="inline-flex max-w-[190px] items-center gap-1 rounded-md border border-line bg-surface2 px-1.5 py-0.5 font-mono text-[10.5px] text-dim">
+                    <FilmIcon className="h-3 w-3 shrink-0 text-faint" />
+                    <span className="truncate">{f.name}</span>
+                  </span>
+                ))}
+              </div>
+              <p className={hint}>
+                Every picked campaign gets these {plural(draft.videoFiles.length, "video")} in place of its own. They are campaign {seedNo}&apos;s — pick another one in “Start from” to copy its videos instead. Nothing is uploaded twice.
+              </p>
+            </>
+          ) : (
+            // Campaign with no videos as the start (team ask 01.12): the field takes the videos OFF
+            // every picked campaign instead of being unavailable — the buyer no longer deletes them
+            // card by card. The banner's Undo gives each campaign its own back.
+            <p className="text-[11px] leading-snug text-warn">
+              Campaign {seedNo} has no videos, so every picked campaign loses its own — the cards then wait for new ones (Undo brings them back). To copy videos instead, pick a campaign that has them in “Start
+              from”.
             </p>
-          </>,
-          draft.videoFiles.length === 0 ? `campaign ${seedNo} has no videos` : null,
+          ),
         )}
 
         {heading("Options")}

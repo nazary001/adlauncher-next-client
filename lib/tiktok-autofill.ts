@@ -68,6 +68,8 @@ export type TiktokAutofillPatch = {
   ctas?: string[];
   /** No `files` and no `url` = the name alone; every card keeps its own avatar. */
   identity?: { name: string; files: FileItem[]; url: string };
+  /** The start campaign's videos in place of each card's own — an EMPTY list takes the videos off
+   *  every card (team ask 01.12: «чтоб не удалять креативы по одному в компании»). */
   videos?: FileItem[];
   smartPlus?: { on: boolean; cbo: boolean };
   mosh?: boolean;
@@ -330,7 +332,7 @@ export function tiktokAutofillNote(p: TiktokAutofillPatch): string {
   if (p.adText !== undefined) parts.push("ad text");
   if (p.ctas) parts.push("CTA");
   if (p.identity) parts.push("identity");
-  if (p.videos) parts.push("creatives");
+  if (p.videos) parts.push(p.videos.length > 0 ? "creatives" : "creatives (removed)");
   if (p.smartPlus) parts.push("Smart+");
   if (p.mosh !== undefined) parts.push("MOSH");
   return parts.join(" · ");
@@ -369,6 +371,5 @@ export function tiktokAutofillProblem(p: TiktokAutofillPatch): string | null {
   }
   if (p.ctas && p.ctas.filter(Boolean).length === 0) return "Pick a call to action";
   if (p.identity && !squash(p.identity.name)) return "Type the identity name";
-  if (p.videos && p.videos.length === 0) return "The start campaign has no videos to copy — start from one that has";
   return null;
 }

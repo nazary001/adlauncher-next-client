@@ -193,6 +193,23 @@ test("creatives: every card gets the same videos — fresh objects, the same fil
   assert.equal(tiktokAutofillCard(out.cards[0], { videos: vids }), out.cards[0]);
 });
 
+test("creatives from a campaign that has none: the videos come OFF every card (team ask 01.12 — not one by one)", () => {
+  const cards = [card({ id: "a", videoFiles: [] }), card({ id: "b", videoFiles: [file("b-1"), file("b-2")] }), card({ id: "c", videoFiles: [file("c-1")], state: "ok", msg: "queued" })];
+  const out = tiktokAutofillCards(cards, { videos: [] });
+  assert.deepEqual(out.cards.map((c) => c.videoFiles.length), [0, 0, 0]);
+  assert.equal(out.changed, 2);
+  assert.equal(out.cards[0], cards[0]); // a card that had none is not touched
+  assert.equal(out.cards[2].state, "idle"); // a queued card that lost its videos is a draft again
+  // nothing else moved
+  assert.deepEqual({ ...out.cards[1], videoFiles: [] }, { ...cards[1], videoFiles: [], msg: undefined, progress: undefined });
+  // only the picked cards
+  assert.deepEqual(tiktokAutofillCards(cards, { videos: [] }, new Set(["b"])).cards.map((c) => c.videoFiles.length), [0, 0, 1]);
+  // Undo gives every card its own videos back
+  const back = undoTiktokAutofill(out.cards, cards.filter((c, i) => out.cards[i] !== c), { videos: [] });
+  assert.deepEqual(back.map((c) => c.videoFiles.map((f) => f.id)), [[], ["b-1", "b-2"], ["c-1"]]);
+  assert.equal(back[2].state, "ok");
+});
+
 // ---- the launch lifecycle -----------------------------------------------------------------------
 
 test("a changed queued / failed card is a fresh draft again; a held card keeps its hold; an untouched queued card stays queued", () => {
@@ -300,6 +317,7 @@ test("the note names what landed, in the form's order", () => {
   assert.equal(tiktokAutofillNote({ bidding: { mode: "NORMAL_NO_BID", bid: "" } }), "mode");
   assert.equal(tiktokAutofillNote({ smartPlus: { on: true, cbo: true }, mosh: false, videos: [file("v")], identity: { name: "n", files: [], url: "" } }), "identity · creatives · Smart+ · MOSH");
   assert.equal(tiktokAutofillNote({ language: "", advertiser: { advertiser: "1", pixel: "" }, adText: "t", ctas: ["LEARN_MORE"] }), "language · advertiser · ad text · CTA");
+  assert.equal(tiktokAutofillNote({ landingUrl: "https://a.b/", videos: [] }), "landing · creatives (removed)");
 });
 
 // ---- why the form cannot be applied yet ---------------------------------------------------------
@@ -335,7 +353,7 @@ test("the form refuses what every card would refuse — with the fix", () => {
   assert.equal(p({ adText: `${"x".repeat(100)} | ${"y".repeat(100)}` }), null); // Smart+ pieces — each within the cap
   assert.match(p({ ctas: [] }) ?? "", /call to action/i);
   assert.match(p({ identity: { name: " ", files: [], url: "" } }) ?? "", /identity name/i);
-  assert.match(p({ videos: [] }) ?? "", /video/i);
+  assert.equal(p({ videos: [] }), null); // no videos on the start campaign = take them off every card
 });
 
 // ---- the form: a card's values → the draft → the patch of what was ticked ------------------------
