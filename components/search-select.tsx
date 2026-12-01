@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { CheckIcon, SearchIcon, XIcon } from "./icons";
 import type { RichOption } from "@/lib/catalog";
 import { facetBar, filterOptions } from "@/lib/option-filter";
+import { type ListCursor, cursorAt, cursorUnderPointer } from "@/lib/list-cursor";
 
 // The faceted menu (niches + languages) in numbers. Wide enough, it is a column of niches beside the
 // list — every niche one aligned line, the menu one fixed size; narrower (the dense grid pickers, a
@@ -203,7 +204,10 @@ export function SearchSelect({
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ left: number; width: number; top: number; up: boolean } | null>(null);
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
+  // The lit row, and whether the list scrolls to it: the keyboard, a new query / filter and opening
+  // do (cursorAt); the pointer lights a row and leaves the list where it is (lib/list-cursor).
+  const [cursor, setCursor] = useState<ListCursor>(() => cursorAt(0));
+  const active = cursor.index;
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
   const [segFilter, setSegFilter] = useState<string | null>(null);
   // Measured content height → the list animates its size on every filter change (height:auto
@@ -232,7 +236,7 @@ export function SearchSelect({
     // Cursor starts on the picked option (query is empty on open → indexes match the full list),
     // so a long list opens scrolled to the current choice instead of the top.
     const selectedIdx = opts.findIndex((o) => o.value === value);
-    setActive(selectedIdx >= 0 ? selectedIdx : 0);
+    setCursor(cursorAt(selectedIdx >= 0 ? selectedIdx : 0));
   }
 
   // Keep the portaled list glued to the field while open (scroll, resize).
@@ -294,12 +298,14 @@ export function SearchSelect({
           ? "text-launch2"
           : "text-dim";
 
+  // Never for a row the POINTER lit: that scroll slid the next row under a still pointer, which lit
+  // and scrolled in turn — the list ran away from its bottom edge (owner video 01.12.2026).
   useEffect(() => {
-    if (!open) return;
+    if (!open || !cursor.follow) return;
     listRef.current
-      ?.querySelector<HTMLElement>(`[data-idx="${active}"]`)
+      ?.querySelector<HTMLElement>(`[data-idx="${cursor.index}"]`)
       ?.scrollIntoView({ block: "nearest" });
-  }, [active, open]);
+  }, [cursor, open]);
 
   // Follow the content's real height (chip/query filtering, remounting cascades) so the list
   // GLIDES to its new size instead of snapping. The observed wrapper is stable across the
@@ -335,10 +341,10 @@ export function SearchSelect({
     }
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setActive((a) => stepActive(a, 1));
+      setCursor((c) => cursorAt(stepActive(c.index, 1)));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setActive((a) => stepActive(a, -1));
+      setCursor((c) => cursorAt(stepActive(c.index, -1)));
     } else if (e.key === "Enter") {
       e.preventDefault();
       if (filtered[active]) pick(filtered[active]);
@@ -407,7 +413,7 @@ export function SearchSelect({
         onChange={(e) => {
           setQuery(e.target.value);
           if (!open) openList();
-          setActive(0);
+          setCursor(cursorAt(0));
         }}
         onKeyDown={onKeyDown}
         className={
@@ -487,7 +493,7 @@ export function SearchSelect({
                           active={!segFilter}
                           onPick={() => {
                             setSegFilter(null);
-                            setActive(0);
+                            setCursor(cursorAt(0));
                           }}
                         >
                           All
@@ -499,7 +505,7 @@ export function SearchSelect({
                             count={f.count}
                             onPick={() => {
                               setSegFilter((cur) => (cur === f.name ? null : f.name));
-                              setActive(0);
+                              setCursor(cursorAt(0));
                             }}
                           >
                             {f.name}
@@ -528,7 +534,7 @@ export function SearchSelect({
                         count={anyGroup}
                         onPick={() => {
                           setGroupFilter(null);
-                          setActive(0);
+                          setCursor(cursorAt(0));
                         }}
                       >
                         All
@@ -540,7 +546,7 @@ export function SearchSelect({
                           count={g.count}
                           onPick={() => {
                             setGroupFilter((cur) => (cur === g.name ? null : g.name));
-                            setActive(0);
+                            setCursor(cursorAt(0));
                           }}
                         >
                           {g.name}
@@ -564,7 +570,7 @@ export function SearchSelect({
                       count={anyGroup}
                       onPick={() => {
                         setGroupFilter(null);
-                        setActive(0);
+                        setCursor(cursorAt(0));
                       }}
                     >
                       All
@@ -576,7 +582,7 @@ export function SearchSelect({
                         count={g.count}
                         onPick={() => {
                           setGroupFilter((cur) => (cur === g.name ? null : g.name));
-                          setActive(0);
+                          setCursor(cursorAt(0));
                         }}
                       >
                         {g.name}
@@ -609,7 +615,7 @@ export function SearchSelect({
                       e.preventDefault();
                       setGroupFilter(null);
                       setSegFilter(null);
-                      setActive(0);
+                      setCursor(cursorAt(0));
                     }}
                     className="text-[11.5px] font-medium text-[#9db8ff] transition-colors hover:text-ink"
                   >
@@ -646,7 +652,7 @@ export function SearchSelect({
                       pick(o);
                     }}
                     onMouseEnter={() => {
-                      if (!o.disabled) setActive(i);
+                      if (!o.disabled) setCursor((c) => cursorUnderPointer(c, i));
                     }}
                     className={
                       "animate-row-in flex scroll-mt-8 flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors duration-100 " +
@@ -680,7 +686,7 @@ export function SearchSelect({
                       pick(o);
                     }}
                     onMouseEnter={() => {
-                      if (!o.disabled) setActive(i);
+                      if (!o.disabled) setCursor((c) => cursorUnderPointer(c, i));
                     }}
                     className={
                       "animate-row-in flex scroll-mt-8 items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors duration-100 " +

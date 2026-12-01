@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { CheckIcon, XIcon } from "./icons";
 import type { CountryPreset } from "@/lib/catalog";
 import { type BulkPick, mergeBulk, resolveBulk } from "@/lib/bulk-pick";
+import { type ListCursor, cursorAt, cursorUnderPointer } from "@/lib/list-cursor";
 
 type Item = { value: string; label: string };
 
@@ -38,7 +39,10 @@ export function MultiSelect({
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ left: number; width: number; top: number; up: boolean } | null>(null);
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
+  // The lit row, and whether the list scrolls to it: the keyboard, a new query and opening do
+  // (cursorAt); the pointer lights a row and leaves the list where it is (lib/list-cursor).
+  const [cursor, setCursor] = useState<ListCursor>(() => cursorAt(0));
+  const active = cursor.index;
   const [notice, setNotice] = useState<{ text: string; unknown: string[] } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -58,7 +62,7 @@ export function MultiSelect({
   function openList() {
     computePos();
     setOpen(true);
-    setActive(0);
+    setCursor(cursorAt(0));
   }
 
   // Keep the portaled list glued to the field while open (scroll, resize, chip wrap).
@@ -95,12 +99,13 @@ export function MultiSelect({
   const bulkItems: Item[] = bulk ? bulk.matched.flatMap((v) => byValue.get(v) ?? []) : [];
   const rowCount = bulk ? 1 + bulkItems.length : filtered.length;
 
+  // Never for a row the POINTER lit — that scroll made the list run away under a still pointer.
   useEffect(() => {
-    if (!open) return;
+    if (!open || !cursor.follow) return;
     listRef.current
-      ?.querySelector<HTMLElement>(`[data-idx="${active}"]`)
+      ?.querySelector<HTMLElement>(`[data-idx="${cursor.index}"]`)
       ?.scrollIntoView({ block: "nearest" });
-  }, [active, open]);
+  }, [cursor, open]);
 
   function toggle(v: string) {
     if (exclusiveValues.includes(v)) {
@@ -157,7 +162,7 @@ export function MultiSelect({
     const already = pick.matched.length - added;
     onChange(next);
     setQuery("");
-    setActive(0);
+    setCursor(cursorAt(0));
     showNotice(
       `Added ${added}${already > 0 ? ` (${already} already picked)` : ""}: ${summarize(pick.matched)}`,
       pick.unknown,
@@ -176,10 +181,10 @@ export function MultiSelect({
     }
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setActive((a) => Math.min(a + 1, Math.max(rowCount - 1, 0)));
+      setCursor((c) => cursorAt(Math.min(c.index + 1, Math.max(rowCount - 1, 0))));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setActive((a) => Math.max(a - 1, 0));
+      setCursor((c) => cursorAt(Math.max(c.index - 1, 0)));
     } else if (e.key === "Enter") {
       e.preventDefault();
       if (bulk) {
@@ -211,7 +216,7 @@ export function MultiSelect({
           e.preventDefault();
           toggle(o.value);
         }}
-        onMouseEnter={() => setActive(idx)}
+        onMouseEnter={() => setCursor((c) => cursorUnderPointer(c, idx))}
         className={
           "flex cursor-pointer items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-[13px] transition-colors duration-100 " +
           (idx === active ? "bg-accent/10 text-ink" : "text-dim")
@@ -293,7 +298,7 @@ export function MultiSelect({
           onChange={(e) => {
             setQuery(e.target.value);
             if (!open) openList();
-            setActive(0);
+            setCursor(cursorAt(0));
             if (notice) clearNotice();
           }}
           onPaste={(e) => {
@@ -371,7 +376,7 @@ export function MultiSelect({
                       e.preventDefault();
                       applyBulk(bulk);
                     }}
-                    onMouseEnter={() => setActive(0)}
+                    onMouseEnter={() => setCursor((c) => cursorUnderPointer(c, 0))}
                     className={
                       "flex cursor-pointer items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-[13px] transition-colors duration-100 " +
                       (active === 0 ? "bg-accent/15 text-ink" : "bg-accent/5 text-[#9db8ff]")

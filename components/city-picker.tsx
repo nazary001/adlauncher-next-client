@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CheckIcon, XIcon } from "./icons";
 import { type CityPick, MAX_CITIES, cityQuery, cityShortName } from "@/lib/city-targeting";
+import { type ListCursor, cursorAt, cursorUnderPointer } from "@/lib/list-cursor";
 
 const DEBOUNCE_MS = 400;
 /** Browser-side memo of answers (per country set + query) — retyping never re-asks the server. */
@@ -38,7 +39,10 @@ export function CityPicker({
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ left: number; width: number; top: number; up: boolean } | null>(null);
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
+  // The lit row, and whether the list scrolls to it: the keyboard, a new query and opening do
+  // (cursorAt); the pointer lights a row and leaves the list where it is (lib/list-cursor).
+  const [cursor, setCursor] = useState<ListCursor>(() => cursorAt(0));
+  const active = cursor.index;
   // The last server answer, tagged with the query it answers — the visible state is DERIVED from it
   // (and the memo), so the search effect only ever sets state from its async callback.
   const [answer, setAnswer] = useState<{ key: string; state: State } | null>(null);
@@ -108,15 +112,16 @@ export function CityPicker({
   const picked = new Set(values.map((v) => v.key));
   const full = values.length >= MAX_CITIES;
 
+  // Never for a row the POINTER lit — that scroll made the list run away under a still pointer.
   useEffect(() => {
-    if (!open) return;
-    listRef.current?.querySelector<HTMLElement>(`[data-idx="${active}"]`)?.scrollIntoView({ block: "nearest" });
-  }, [active, open]);
+    if (!open || !cursor.follow) return;
+    listRef.current?.querySelector<HTMLElement>(`[data-idx="${cursor.index}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [cursor, open]);
 
   function openList() {
     computePos();
     setOpen(true);
-    setActive(0);
+    setCursor(cursorAt(0));
   }
 
   function toggle(city: CityPick) {
@@ -141,10 +146,10 @@ export function CityPicker({
     }
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setActive((a) => Math.min(a + 1, Math.max(results.length - 1, 0)));
+      setCursor((c) => cursorAt(Math.min(c.index + 1, Math.max(results.length - 1, 0))));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setActive((a) => Math.max(a - 1, 0));
+      setCursor((c) => cursorAt(Math.max(c.index - 1, 0)));
     } else if (e.key === "Enter") {
       e.preventDefault();
       if (results[active]) toggle(results[active]);
@@ -224,7 +229,7 @@ export function CityPicker({
           onChange={(e) => {
             setQuery(e.target.value);
             if (!open) openList();
-            setActive(0);
+            setCursor(cursorAt(0));
           }}
           onKeyDown={onKeyDown}
           className="h-6.5 min-w-[80px] flex-1 bg-transparent px-1.5 text-[13px] text-ink placeholder:text-faint outline-none disabled:cursor-not-allowed"
@@ -264,7 +269,7 @@ export function CityPicker({
                             e.preventDefault();
                             toggle(city);
                           }}
-                          onMouseEnter={() => setActive(i)}
+                          onMouseEnter={() => setCursor((c) => cursorUnderPointer(c, i))}
                           className={
                             "flex cursor-pointer items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-[13px] transition-colors duration-100 " +
                             (i === active ? "bg-accent/10 text-ink" : "text-dim")
