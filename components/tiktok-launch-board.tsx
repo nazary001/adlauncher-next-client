@@ -7,7 +7,11 @@
 // multiplier: one card = one campaign, LION's launcher texture. Autofill has a second job (team
 // ask 11.11, the FB clone board's "Autofill all rows" for cards): "Change all campaigns" — the
 // ticked fields of one form (geo, landing, name tag, budget, bid, …) land on every picked card,
-// with ONE Undo in the banner under the header (lib/tiktok-autofill). Like every LION rail
+// with ONE Undo in the banner under the header (lib/tiktok-autofill). Next to it, "Accounts in a
+// row" (team ask 01.12: fifteen copies of one campaign, each on the NEXT account — «выбираю в первой
+// компании 16 ак алеф, и потом во второй компании делается 17 ак алеф»): campaign 01 keeps its
+// advertiser, every next card takes the next account of its numbered family, with the same one Undo
+// (lib/tiktok-advertiser-row). Like every LION rail
 // the create is SERVER-side: one POST /api/tiktok/launch stamps the rows and an after() pump sends
 // every campaign to LION and settles what LION built, so once the wave is accepted the tab is safe
 // to close. Videos upload to OUR S3 bucket through the shared manager the moment they are attached
@@ -34,9 +38,10 @@ import { makeGate } from "@/lib/launch-guards";
 import { moneyLabel, parseMoney } from "@/lib/types";
 import { tiktokBidPlan, tiktokResolvePixel, type TiktokLaunchShotIn } from "@/lib/tiktok-launch";
 import { type TiktokAutofillPatch, tiktokAutofillCards, tiktokAutofillNote, undoTiktokAutofill } from "@/lib/tiktok-autofill";
+import { TIKTOK_ADVERTISER_ROW_FIELDS, tiktokAdvertiserRow, tiktokAdvertiserRowHint, tiktokAdvertiserRowNote } from "@/lib/tiktok-advertiser-row";
 import { ensureCreativeUploaded, uploadCreativeBlob } from "./creative-uploads";
 import { handoffBegin, handoffPatch } from "./launch-handoff";
-import { ChevronDownIcon, CopyIcon, EyeIcon, MinusIcon, PlusIcon, SparklesIcon, UndoIcon, XIcon } from "./icons";
+import { AlertIcon, ChevronDownIcon, CopyIcon, EyeIcon, ListOrderedIcon, MinusIcon, PlusIcon, SparklesIcon, UndoIcon, XIcon } from "./icons";
 import {
   FIRST_TT_CARD_ID,
   TiktokLaunchCard,
@@ -83,9 +88,12 @@ export function TiktokLaunchBoard({ user }: { user?: SessionUser }) {
   const [fireNote, setFireNote] = useState<string | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [autofillOpen, setAutofillOpen] = useState(false);
-  // The last "Change all campaigns": the cards it changed as they were before, and what it set —
-  // the banner under the header offers ONE Undo of it.
-  const [autofillDone, setAutofillDone] = useState<{ before: TiktokCard[]; patch: TiktokAutofillPatch; note: string; changed: number; skipped: number } | null>(null);
+  // The last "Change all campaigns" or "Accounts in a row": the cards it changed as they were before,
+  // the fields it wrote and the sentence about it — the banner under the header offers ONE Undo of it.
+  const [autofillDone, setAutofillDone] = useState<{ before: TiktokCard[]; patch: TiktokAutofillPatch; text: string; changed: number } | null>(null);
+  // "Accounts in a row" was pressed on a board it can make no row on: the reason is shown under the
+  // header and follows the board — it changes with the cause and leaves by itself once a row is possible.
+  const [rowAsked, setRowAsked] = useState(false);
   const [identities, setIdentities] = useState<RememberedIdentity[]>([]);
   const fireGate = useRef(makeGate());
   const hlTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -187,8 +195,26 @@ export function TiktokLaunchBoard({ user }: { user?: SessionUser }) {
     if (firing) return;
     const res = tiktokAutofillCards(cards, p, new Set(ids));
     setCards(res.cards);
-    setAutofillDone({ before: cards.filter((c, i) => res.cards[i] !== c), patch: p, note: tiktokAutofillNote(p), changed: res.changed, skipped: res.skipped });
+    const said = res.changed > 0 ? `Autofill set ${tiktokAutofillNote(p)} on ${res.changed} campaign${res.changed === 1 ? "" : "s"}` : "Autofill changed nothing — the picked campaigns already had these values";
+    setAutofillDone({ before: cards.filter((c, i) => res.cards[i] !== c), patch: p, text: `${said}${res.skipped > 0 ? ` · ${res.skipped} skipped (on their way out)` : ""}.`, changed: res.changed });
     if (res.changed > 0) setPreviewed(false);
+  };
+  // "Accounts in a row": campaign 01 keeps its advertiser, every next card takes the next account of
+  // its numbered family (lib/tiktok-advertiser-row). The row a press would make is worked out on every
+  // render — it is the button's hint. A press that can make none changes nothing (the earlier Undo
+  // stays) and says why under the header.
+  const row = advertisers ? tiktokAdvertiserRow(cards, advertisers) : null;
+  const rowRefusal = rowAsked && row && "refusal" in row ? row.refusal : null;
+  const accountsInRow = () => {
+    if (firing || !row) return;
+    if ("refusal" in row) {
+      setRowAsked(true);
+      return;
+    }
+    setRowAsked(false);
+    setCards(row.cards);
+    setAutofillDone({ before: cards.filter((c, i) => row.cards[i] !== c), patch: TIKTOK_ADVERTISER_ROW_FIELDS, text: tiktokAdvertiserRowNote(row), changed: row.changed });
+    if (row.changed > 0) setPreviewed(false);
   };
   // Undo puts back only what that autofill set, on the cards it changed — a field edited by hand
   // since stays, and a card added since is not touched.
@@ -434,7 +460,10 @@ export function TiktokLaunchBoard({ user }: { user?: SessionUser }) {
                   <span className="rounded-md border border-line bg-surface2 px-1.5 py-0.5 font-mono text-[11px] text-dim">{cards.length}</span>
                   <span className="rounded-md border border-line bg-surface2 px-1.5 py-0.5 text-[10.5px] text-faint">TikTok</span>
                 </div>
-                <p className="mt-1 max-w-[60ch] text-[11.5px] leading-snug text-faint">One card is one campaign. Fill the first, then Autofill: it makes copies — and changes geo, landing, tag or anything else on all of them at once.</p>
+                <p className="mt-1 max-w-[60ch] text-[11.5px] leading-snug text-faint">
+                  One card is one campaign. Fill the first, then Autofill: it makes copies — and changes geo, landing, tag or anything else on all of them at once. Accounts in a row puts every copy on
+                  the next account.
+                </p>
               </div>
               <div className="ml-auto flex items-center gap-2">
                 <button
@@ -446,6 +475,18 @@ export function TiktokLaunchBoard({ user }: { user?: SessionUser }) {
                 >
                   <SparklesIcon className="h-4 w-4" />
                   Autofill
+                </button>
+                <button
+                  type="button"
+                  onClick={accountsInRow}
+                  disabled={firing || !row}
+                  data-accounts-in-row
+                  aria-label="Accounts in a row"
+                  title={tiktokAdvertiserRowHint(row)}
+                  className="flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface2 px-3 text-[13px] font-medium text-dim transition-all duration-150 hover:border-accent/50 hover:text-ink active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                >
+                  <ListOrderedIcon className="h-4 w-4" />
+                  <span className="hidden sm:inline">Accounts in a row</span>
                 </button>
                 <button
                   type="button"
@@ -474,12 +515,7 @@ export function TiktokLaunchBoard({ user }: { user?: SessionUser }) {
             {autofillDone ? (
               <div role="status" data-autofill-banner className="animate-pop-in flex flex-wrap items-center gap-2 rounded-lg border border-accent/30 bg-accent/10 px-3 py-2 text-[11.5px] leading-snug text-[#9db8ff]">
                 <SparklesIcon className="h-3.5 w-3.5 shrink-0" />
-                <span className="min-w-0 flex-1">
-                  {autofillDone.changed > 0
-                    ? `Autofill set ${autofillDone.note} on ${autofillDone.changed} campaign${autofillDone.changed === 1 ? "" : "s"}`
-                    : "Autofill changed nothing — the picked campaigns already had these values"}
-                  {autofillDone.skipped > 0 ? ` · ${autofillDone.skipped} skipped (on their way out)` : ""}.
-                </span>
+                <span className="min-w-0 flex-1">{autofillDone.text}</span>
                 <button
                   type="button"
                   onClick={undoLastAutofill}
@@ -494,6 +530,21 @@ export function TiktokLaunchBoard({ user }: { user?: SessionUser }) {
                   onClick={() => setAutofillDone(null)}
                   aria-label="Dismiss"
                   className="inline-flex h-6 w-6 items-center justify-center rounded-md text-faint transition-colors hover:bg-raise hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                >
+                  <XIcon className="h-3 w-3" />
+                </button>
+              </div>
+            ) : null}
+
+            {rowRefusal ? (
+              <div role="status" data-row-refusal className="animate-pop-in flex flex-wrap items-center gap-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[11.5px] leading-snug text-warn">
+                <AlertIcon className="h-3.5 w-3.5 shrink-0" />
+                <span className="min-w-0 flex-1">Accounts in a row: {rowRefusal}.</span>
+                <button
+                  type="button"
+                  onClick={() => setRowAsked(false)}
+                  aria-label="Dismiss"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-warn/70 transition-colors hover:bg-raise hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                 >
                   <XIcon className="h-3 w-3" />
                 </button>
