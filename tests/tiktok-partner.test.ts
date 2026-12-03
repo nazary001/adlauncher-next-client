@@ -10,6 +10,10 @@ import assert from "node:assert/strict";
 process.env.LION_TOKEN = "tok-1";
 process.env.NEXT_PUBLIC_TIKTOK_ENABLED = "1";
 delete process.env.TIKTOK_WEAPON_TOKEN;
+// The client refuses a key whose LION_ACR names another launcher team (tests/team-env.test.ts) — this
+// file is about the first team's build with no acronym set, whatever the shell carries.
+delete process.env.NEXT_PUBLIC_ADL_TEAM;
+delete process.env.LION_ACR;
 delete process.env.TIKTOK_ALLOW_LIVE_LAUNCH;
 delete process.env.VERCEL_ENV;
 
@@ -75,7 +79,8 @@ test("an empty advertisers answer is an error and is never cached", async () => 
   let n = 0;
   const s = stubFetch(() => (++n === 1 ? json({ advertisers: [] }) : json(ADVERTISERS)));
   try {
-    await assert.rejects(api.twAdvertisers(), /no advertisers/);
+    // the partner's blank is named, with where the team's accounts are switched on (a lasting blank = none is)
+    await assert.rejects(api.twAdvertisers(), /^TiktokWeaponError: tiktok-weapon returned no advertisers — .*GLO-01.*activate them on Lion/);
     assert.equal((await api.twAdvertisers()).length, 3);
   } finally {
     s.restore();
@@ -285,6 +290,11 @@ test("refusal sentences keep the partner's words and its lists", async () => {
   assert.equal(tiktokWeaponErrorMessage(400, { message: "bad pixel", available_pixels: ["A", "B"] }), "bad pixel · available pixels: A, B");
   assert.match(tiktokWeaponErrorMessage(403, { error: "Forbidden" }), /advertiser not allowed for the LION user or not launch eligible/);
   assert.equal(tiktokWeaponErrorMessage(502, "<html>bad gateway</html>"), "<html>bad gateway</html>");
+  // 401 = the partner does not know the key: its words first, then whose key it is and where it is fixed
+  // (the team here is the build's — unset = GLO-01; the per-team sentence is pinned in tests/team-env.test.ts)
+  const unknownKey = tiktokWeaponErrorMessage(401, { error: "invalid api key" });
+  assert.match(unknownKey, /^invalid api key — TikTok Weapon does not know the GLO-01 LION key yet: connect /);
+  assert.match(unknownKey, /tiktok-weapon\.highstakes\.tech/);
   assert.equal(tiktokWeaponErrorMessage(500, null), "tiktok-weapon HTTP 500");
   assert.equal(tiktokWeaponErrorMessage(undefined, null), "tiktok-weapon unreachable");
 });

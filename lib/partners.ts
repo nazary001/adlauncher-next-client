@@ -322,9 +322,10 @@ export const GOOGLE_ENABLED = TEAM.platforms.includes("google") && process.env.N
 export const SNAP_ENABLED = TEAM.platforms.includes("snap") && process.env.NEXT_PUBLIC_SNAP_ENABLED === "1";
 
 /** TikTok is a PLATFORM tab (not a PartnerId), pinned to the HS partner like Google: the rail runs
- *  entirely through LION's tiktok-weapon API. Build-time gate, same dormant-on-prod pattern — set
- *  NEXT_PUBLIC_TIKTOK_ENABLED=1 in .env.local ONLY (not on Vercel until the owner says so). It
- *  unlocks the header's TikTok tab + the /tiktok routes; NEXT_PUBLIC_* is inlined at build time. */
+ *  entirely through LION's tiktok-weapon API. Two gates: the TEAM has the platform (lib/team — glo-01,
+ *  and glo-02 since 03.12) AND its build carries NEXT_PUBLIC_TIKTOK_ENABLED=1 (the dormancy switch the
+ *  rail shipped behind; inlined at build time). Together they unlock the header's TikTok tab + the
+ *  /tiktok routes; on a team without the platform the flag opens nothing. */
 export const TIKTOK_ENABLED = TEAM.platforms.includes("tiktok") && process.env.NEXT_PUBLIC_TIKTOK_ENABLED === "1";
 
 /** A partner that is not this team's (lib/team): hidden from the switcher and, being "in

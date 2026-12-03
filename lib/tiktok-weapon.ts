@@ -9,12 +9,17 @@
 // ⚠️ Every path ends with a trailing slash.
 
 import type { TiktokCloneWire, TiktokJuroWire, TiktokLaunchWire, TiktokTaskLike } from "./tiktok-launch";
-import { TEAM } from "./team.ts";
+import { TEAM, teamAcrProblem } from "./team.ts";
 
 const PRODUCTION_HOST = "tiktok-weapon.highstakes.tech";
 const BASE = (process.env.TIKTOK_WEAPON_BASE || `https://${PRODUCTION_HOST}`).replace(/\/+$/, "");
-// Same bearer as LION unless the partner hands out a dedicated one.
+// Same bearer as LION unless the partner hands out a dedicated one. [per team]: the partner lists a
+// key the TikTok advertisers connected for ITS LION user and no other's (probed 03.12: GLO-01's key
+// 328 advertisers, none of GLO-03's 20) — the key IS what keeps a team on its own advertisers.
 const TOKEN = process.env.TIKTOK_WEAPON_TOKEN || process.env.LION_TOKEN || "";
+/** The acronym LION binds to the key (lib/lion LION_ACR — read here directly, this file imports no
+ *  server module): a build that carries ANOTHER team's would launch on that team's advertisers. */
+const KEY_ACR = process.env.LION_ACR ?? "";
 
 export class TiktokWeaponError extends Error {
   status?: number;
@@ -62,6 +67,12 @@ export const TIKTOK_LIVE_LAUNCH_BLOCKED =
 
 const listOf = (v: unknown): string[] => (Array.isArray(v) ? v.map((x) => String(x ?? "")).filter(Boolean) : []);
 
+/** Where a team's TikTok ad accounts become launchable: connected in the partner's TikTok Weapon
+ *  under the team's own LION login, then switched on for Lion there. Until that is done the partner
+ *  answers the team's key 401 "invalid api key" (GLO-03's until 20.11, GLO-02's on 03.12) — and an
+ *  empty list once the connection exists but no account is switched on. */
+const WEAPON_ACCOUNTS_WHERE = `connect the team's TikTok accounts at ${PRODUCTION_HOST} (Connections, under the team's own LION login) and activate them on Lion there — they then show up here by themselves`;
+
 /** Human sentence for a tiktok-weapon refusal body (`{error|message, hint?, allowed_domains?,
  *  available_pixels?}`) — the partner's words first, its lists appended. */
 export function tiktokWeaponErrorMessage(status: number | undefined, body: unknown): string {
@@ -76,6 +87,8 @@ export function tiktokWeaponErrorMessage(status: number | undefined, body: unkno
   const hint = pick(rec.hint);
   if (hint && !msg.includes(hint)) msg += ` (${hint})`;
   if (status === 403 && !/advertiser/i.test(msg)) msg += " — advertiser not allowed for the LION user or not launch eligible";
+  // The partner's "invalid api key" alone reads as a broken launcher; it is an access that was not opened yet.
+  if (status === 401) msg += ` — TikTok Weapon does not know the ${TEAM.label} LION key yet: ${WEAPON_ACCOUNTS_WHERE}`;
   return msg;
 }
 
@@ -85,6 +98,11 @@ export function tiktokWeaponErrorMessage(status: number | undefined, body: unkno
  *  been accepted before the answer was lost) and a resend could build a second campaign. */
 async function twFetch(path: string, init?: RequestInit, attempts = 2, timeoutMs = 60_000): Promise<unknown> {
   if (!TOKEN) throw new TiktokWeaponError("tiktok-weapon token is not configured (TIKTOK_WEAPON_TOKEN / LION_TOKEN)");
+  // Another team's key on this build would read and launch on THAT team's TikTok advertisers — refused
+  // before anything leaves, as lib/lion refuses it. A 4xx-class status, like the live-launch guard's:
+  // the pump then records a clean refusal, not an ambiguous outcome (nothing left the process).
+  const wrongTeam = teamAcrProblem(KEY_ACR);
+  if (wrongTeam) throw new TiktokWeaponError(wrongTeam, 403);
   const url = `${BASE}${path}`;
   let lastErr: unknown;
   for (let attempt = 0; attempt < attempts; attempt++) {
@@ -169,7 +187,9 @@ export async function twAdvertisers(): Promise<TwAdvertiser[]> {
         }))
         .filter((a) => a.advertiserId)
         .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-      if (rows.length === 0) throw new TiktokWeaponError("tiktok-weapon returned no advertisers", undefined, body);
+      if (rows.length === 0) {
+        throw new TiktokWeaponError(`tiktok-weapon returned no advertisers — if it stays so, no ${TEAM.label} TikTok account is switched on for Lion yet: ${WEAPON_ACCOUNTS_WHERE}`, undefined, body);
+      }
       advertisersCache.entry = { at: Date.now(), value: rows };
       return rows;
     } finally {

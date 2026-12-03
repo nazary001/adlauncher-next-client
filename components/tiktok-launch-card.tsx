@@ -58,6 +58,7 @@ import {
   type TiktokLaunchShotIn,
   type TiktokLocaleConfig,
 } from "@/lib/tiktok-launch";
+import { TEAM } from "@/lib/team";
 import type { TiktokConfigEntry } from "./use-tiktok";
 import type { RememberedIdentity } from "./tiktok-identity";
 import type { SessionUser } from "./user-menu";
@@ -814,7 +815,7 @@ export function TiktokLaunchCard({
 
             <Field
               label="Campaign name"
-              tip="LION builds the locked part: HASH (a random hash) · (glo-01) the user acronym · [cluster|countries|language] · (the landing's slug). Everything after the | is yours. Smart+ adds a locked “Smart+” / “Smart+ CBO” tag."
+              tip={`LION builds the locked part: HASH (a random hash) · (${(acr || TEAM.label).toUpperCase()}) the user acronym · [cluster|countries|language] · (the landing's slug). Everything after the | is yours. Smart+ adds a locked “Smart+” / “Smart+ CBO” tag.`}
             >
               {/* ONE control: the part LION writes (locked) and the part the buyer types, side by side
                   on a wide card and stacked on a narrow one. The full name is printed in the header. */}

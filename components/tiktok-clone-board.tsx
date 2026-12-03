@@ -36,6 +36,7 @@ import {
   type TiktokPixelLike,
 } from "@/lib/tiktok-launch";
 import { parseTiktokName } from "@/lib/tiktok-source";
+import { TEAM } from "@/lib/team";
 import { CopyIcon, EyeIcon, LockIcon, MinusIcon, PlusIcon, RetryIcon, TrashIcon, XIcon } from "./icons";
 import type { RichOption } from "@/lib/catalog";
 import type { PartnerId } from "@/lib/partners";
@@ -463,7 +464,7 @@ export function TiktokCloneBoard({
     // `{HS-____}` becomes LION's hash and `cl` the target advertiser's cluster number at launch —
     // neither is ours to know; JURO stays on its advertiser, so it keeps the source's cluster.
     const built = parts.geo.length
-      ? `{HS-____} (${acr.toUpperCase() || "GLO-01"}) [${mode === "juro" ? parts.cl || "cl" : "cl"}|${parts.geo.join(",")}|${parts.language || "ALL"}] (${parts.landingPath || "<landing>"})`
+      ? `{HS-____} (${(acr || TEAM.label).toUpperCase()}) [${mode === "juro" ? parts.cl || "cl" : "cl"}|${parts.geo.join(",")}|${parts.language || "ALL"}] (${parts.landingPath || "<landing>"})`
       : r.info?.name || `campaign ${cid}`;
     const head = headMax > 0 && built.length > headMax ? `${built.slice(0, headMax - 1)}…` : built;
     const suffix = rowSuffix(r);

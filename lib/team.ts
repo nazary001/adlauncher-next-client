@@ -114,7 +114,8 @@ const TEAMS: Record<TeamId, TeamConfig> = {
     hsToolAccounts: /^GC-HS-/i,
     cityTargeting: true,
   },
-  // The second team (08.10): only the HS partner, through LION — and since 09.11 TOOL — Facebook only. Its fanpages are
+  // The second team (08.10): only the HS partner, through LION — and since 09.11 TOOL — on Facebook and,
+  // since 03.12, TikTok. Its fanpages are
   // not in the hs-tools registry, so the fanka gate cannot judge them (probed 08.10: 0 of 10; 13.10,
   // after the registry got its per-team lists: `?team=glo-02` answers 0 rows, the team's 5 fanpages
   // are in no list). Turn `pagesRegistry` on only once the registry lists them — the gate hides
@@ -127,7 +128,13 @@ const TEAMS: Record<TeamId, TeamConfig> = {
     // TOOL (owner ask 09.11: «реализуй им на выбор тоже чтобы было tool и так как есть сейчас по лиону»):
     // the team's own TOOL key (TOOL team 3, sessions GLO-HS-02-1…8). No FB token — never "token".
     hsChannels: ["lion", "tool"],
-    platforms: [],
+    // TikTok (owner ask 03.12: «нужно теперь туда добавить еще и тик ток … так же как у гло 1 … чтобы они
+    // могли на свой тт запускать тоже по lion»): the same Launch and Clone · JURO boards, through the
+    // partner's tiktok-weapon under the team's OWN LION key — the partner lists a key only the TikTok
+    // advertisers connected for that LION user (probed 03.12: GLO-01's 328 hold none of GLO-03's 20), so
+    // the team's advertisers are whatever its key is given; nothing is shared with the first team.
+    // Needs NEXT_PUBLIC_TIKTOK_ENABLED=1 in the team's build. Google and Snapchat stay the first team's.
+    platforms: ["tiktok"],
     ownerTools: ["accounts", "users"],
     pagesRegistry: false,
     // Owner ask 13.10: the team picks the partner's Cars / MKD landings from a list on the card
@@ -428,8 +435,9 @@ export const teamOffersAccount = (accountName: string | null | undefined, person
   team.personalAccounts || !isPersonalAccount(accountName, personaName);
 
 /** A LION key of ANOTHER team on this build is a deployment mistake that would launch one team's
- *  campaigns under the other's name: the reason to refuse every LION call, or null when the ACR is
- *  this team's (or names no team at all). */
+ *  campaigns under the other's name: the reason to refuse every LION call — and every tiktok-weapon
+ *  call, which rides the same key (lib/tiktok-weapon) — or null when the ACR is this team's (or names
+ *  no team at all). */
 export function teamAcrProblem(acr: string | null | undefined, team: TeamConfig = TEAM): string | null {
   const a = String(acr ?? "").trim().toLowerCase();
   if (!/^glo-\d+$/.test(a) || a === team.id) return null;

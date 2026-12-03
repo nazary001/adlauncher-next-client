@@ -7,6 +7,9 @@
 // partner task); the routes/boards own the I/O around them.
 
 import { dropOwnName } from "./own-name.ts";
+// lib/team is import-free and pure too — only the build's own acronym is taken from it (a preview
+// made before the key's acronym is known must not print another team's).
+import { TEAM } from "./team.ts";
 
 export type TiktokKind = "launch" | "clone" | "juro";
 
@@ -236,10 +239,11 @@ export const tiktokGeoLabel = (countries: unknown): string => geoCodes(countries
 /**
  * The head LION builds (live names): `{HS-xxxx} (GLO-01) [<cl>|<GEO,GEO>|<LANG|ALL>] (<landing path>)`.
  * `{HS-____}` becomes a unique hash and `cl` the advertiser's cluster number at launch — neither is
- * ours to know, so the preview keeps them as placeholders.
+ * ours to know, so the preview keeps them as placeholders. The acronym is the one LION binds to the
+ * launcher's KEY (`acr`); until it is known, the build's own team — its key carries no other.
  */
 export function tiktokNameHeadPreview(a: { acr?: string; countries: unknown; language?: string; landing: string }): string {
-  const acr = (a.acr || "GLO-01").toUpperCase();
+  const acr = (a.acr || TEAM.label).toUpperCase();
   const geo = geoCodes(a.countries).join(",") || "<geo>";
   const lang = String(a.language ?? "").trim().toUpperCase() || "ALL";
   const path = tiktokLandingBase(a.landing)?.path || "<landing>";
@@ -261,7 +265,7 @@ export type TiktokLinkSegment = { text: string; role: "slug" | "params" | "pixel
 export function tiktokLandingSegments(raw: string, ctx: { acr?: string; pixel?: string } = {}): TiktokLinkSegment[] {
   const b = tiktokLandingBase(raw);
   if (!b) return [];
-  const acr = (ctx.acr || "glo-01").toLowerCase();
+  const acr = (ctx.acr || TEAM.label).toLowerCase();
   return [
     { text: b.base, role: "slug" },
     { text: `?utm_source=tiktok&utm_campaign=__CAMPAIGN_ID__&utm_content=__AID__&utm_term=__PLACEMENT__&utm_id=__SITE_ID__-__PUBLISHER_ID__&mb=${acr}`, role: "params" },
@@ -782,7 +786,9 @@ export function tiktokClaimVerdict(a: { posted: boolean; readOk: boolean; nonces
 export const TIKTOK_HIDDEN_LAUNCH_ACCOUNTS: ReadonlySet<string> = new Set<string>([]);
 
 /** Every advertiser the partner marks `launch_eligible` (enabled, opted in, pixel-ready) is offered
- *  and accepted — the team already runs HS campaigns across gcxunion / TT-GC-HS / GC MEDIACORE. */
+ *  and accepted — the first team already runs HS campaigns across gcxunion / TT-GC-HS / GC MEDIACORE.
+ *  No team filter is needed on top: the partner lists a key only the advertisers connected for ITS
+ *  LION user (lib/tiktok-weapon), so each team's launcher is handed its own accounts and no other's. */
 export function isTiktokLaunchAccount(a: { name: string; advertiserId: string; launchEligible: boolean }): boolean {
   if (!a.launchEligible) return false;
   const name = String(a.name ?? "").trim().toUpperCase();

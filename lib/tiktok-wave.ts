@@ -9,6 +9,7 @@ import { storeConfigured } from "./task-store";
 import { acceptServerJobs, pumpLane, selfOrigin } from "./launch-queue-run";
 import { TT_FOLLOW_MAX_MS, type QueueKind } from "./launch-queue-types";
 import { LION_ACR, lionTokenConfigured } from "./lion";
+import { TEAM } from "./team.ts";
 import { lionTiktokFindCampaigns } from "./lion-tiktok";
 import { parseTiktokName, type LionTiktokRow } from "./tiktok-source";
 import {
@@ -280,7 +281,8 @@ export type TiktokCloneWaveBody = {
 /** The name LION will build for a copy of `src`, as far as we can know it before the task runs. */
 function provisionalCopyName(kind: "clone" | "juro", campaignId: string, sourceName: string, suffix: string): string {
   const parts = parseTiktokName(sourceName);
-  const acr = (LION_ACR || "GLO-01").toUpperCase();
+  // The acronym LION binds to the key; a build that was not told it carries its own team's (the key's).
+  const acr = (LION_ACR || TEAM.label).toUpperCase();
   // A clone may land on another advertiser → another cluster number; JURO stays where it was.
   const cl = kind === "juro" ? parts.cl || "cl" : "cl";
   const head = parts.geo.length

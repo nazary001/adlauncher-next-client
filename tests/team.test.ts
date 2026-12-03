@@ -38,7 +38,7 @@ test("teamConfig: unset is the first team, a typo is refused instead of silently
   assert.throws(() => teamConfig("glo-03"), /names no team/);
 });
 
-test("glo-01 keeps everything it had; glo-02 is HS through LION or TOOL on Facebook only", () => {
+test("glo-01 keeps everything it had; glo-02 is HS through LION or TOOL on Facebook — and, of the platforms, TikTok (03.12)", () => {
   assert.deepEqual([...GLO1.partners], ["br", "in", "us", "av", "vc"]);
   assert.equal(GLO1.defaultPartner, "in");
   assert.deepEqual([...GLO1.hsChannels], ["lion", "token", "tool"]);
@@ -51,7 +51,12 @@ test("glo-01 keeps everything it had; glo-02 is HS through LION or TOOL on Faceb
   assert.equal(teamHas("channel:token", GLO2), false);
   // the TOOL session console stays the first team's owner tool — glo-02 manages its sessions in TOOL itself
   assert.equal(teamHas("tool:sessions", GLO2), false);
-  assert.deepEqual([...GLO2.platforms], []);
+  // TikTok for glo-02 (owner ask 03.12: «нужно теперь туда добавить еще и тик ток … чтобы они могли на свой
+  // тт запускать тоже по lion») — the one platform tab next to Facebook. Google and Snapchat stay the first team's.
+  assert.deepEqual([...GLO2.platforms], ["tiktok"]);
+  assert.equal(teamHas("platform:tiktok", GLO2), true);
+  assert.equal(teamHas("platform:google", GLO2), false);
+  assert.equal(teamHas("platform:snap", GLO2), false);
   assert.deepEqual([...GLO2.ownerTools], ["accounts", "users"]);
   // Team logins (owner ask 20.10): every team's owners manage their own logins from the launcher.
   assert.ok(GLO1.ownerTools.includes("users"));
@@ -61,7 +66,7 @@ test("glo-01 keeps everything it had; glo-02 is HS through LION or TOOL on Faceb
   assert.equal(GLO1.hsCreativesNote, true);
   assert.equal(teamHas("graph", GLO2), false);
   assert.equal(teamHas("fbTokens", GLO2), false);
-  assert.equal(teamHas("platform:any", GLO2), false);
+  assert.equal(teamHas("platform:any", GLO2), true);
   assert.equal(teamHas("legacyBlob", GLO2), false);
   assert.equal(teamHas("partner:br", GLO2), true);
   for (const need of ["graph", "fbTokens", "platform:any", "legacyBlob", "channel:token", "channel:tool", "tool:sessions"] as const) {
@@ -133,7 +138,7 @@ test("glo-01 reaches every route of the app — nothing changes for the first te
   assert.equal(teamAllowsPath("/api/some-route-added-later", GLO1), true);
 });
 
-test("glo-02 reaches exactly the HS surface: LION, and TOOL launches / clones (09.11)", () => {
+test("glo-02 reaches exactly the HS surface — LION, and TOOL launches / clones (09.11) — and the TikTok boards (03.12)", () => {
   const allowed = ROUTES.filter((r) => teamAllowsPath(r, GLO2));
   assert.deepEqual(allowed, [
     "/",
@@ -165,12 +170,25 @@ test("glo-02 reaches exactly the HS surface: LION, and TOOL launches / clones (0
     "/api/templates",
     "/api/templates/x",
     "/api/templates/x/use",
+    "/api/tiktok-tasks",
+    "/api/tiktok/advertisers",
+    "/api/tiktok/clone",
+    "/api/tiktok/config",
+    "/api/tiktok/dataset",
+    "/api/tiktok/identity-image",
+    "/api/tiktok/juro",
+    "/api/tiktok/landings",
+    "/api/tiktok/launch",
+    "/api/tiktok/sources",
+    "/api/tiktok/status",
     "/api/tool/ready",
     "/api/users",
     "/api/users/x",
     "/api/wave-status",
     "/clone",
     "/login",
+    "/tiktok",
+    "/tiktok/clone",
     "/users",
   ]);
 });
@@ -183,7 +201,7 @@ test("a held wave can be asked about on every team: the HS clone boards hold a L
   assert.equal(teamAllowsPath("/api/wave-status", GLO2), true);
 });
 
-test("glo-02: the other partners, channels, platforms and owner tools are refused; unknown APIs fail closed", () => {
+test("glo-02: the other partners, channels, platforms (Google, Snapchat) and owner tools are refused; unknown APIs fail closed", () => {
   for (const p of [
     "/api/launch",
     "/api/clone/run",
@@ -204,16 +222,20 @@ test("glo-02: the other partners, channels, platforms and owner tools are refuse
     "/api/tool-sessions/jobs/7",
     "/api/fb-tokens/signers",
     "/api/google/launch",
+    "/api/google/clone",
     "/api/google-tasks",
-    "/api/tiktok/launch",
     "/api/snap/launch",
+    "/api/snap-tasks",
+    // a look-alike of the TikTok API is not the TikTok API — an unclassified route fails closed
+    "/api/tiktok-thing",
     "/api/launch-tasks",
     "/api/auto-landings/1/prepare-launch",
     "/api/blob-upload",
     "/api/some-route-added-later",
     "/google",
     "/google/clone",
-    "/tiktok",
+    "/snap",
+    "/snap/clone",
     "/snap/keys",
     "/tokens",
     "/sessions",
@@ -283,17 +305,25 @@ test("launch queue: glo-02 may hand over and run hs.lion and hs.tool — never t
   assert.equal(teamAllowsJob("hs", "mo.launch", GLO1), false);
 });
 
-test("launch queue, the 09.10 kinds: glo-02 runs the LION duplicate / JURO submits, the TOOL clones (09.11) and their follow-ups — never the token rails or a platform; glo-01 everything, each scope its own kinds", () => {
+test("launch queue, the 09.10 kinds: glo-02 runs the LION duplicate / JURO submits, the TOOL clones (09.11), their follow-ups and the TikTok kinds (03.12) — never the token rails, Google or Snapchat; glo-01 everything, each scope its own kinds", () => {
   for (const kind of ["hs.dup", "hs.jurar", "hs.dup.follow", "hs.jurar.follow", "hs.tooldup", "tool.follow"]) {
     assert.equal(teamAllowsJob("hs", kind, GLO2), true, `glo-02 hs/${kind}`);
   }
   for (const kind of ["hs.tokendup", "hs.tokenjurar"]) assert.equal(teamAllowsJob("hs", kind, GLO2), false, `glo-02 hs/${kind}`);
+  // TikTok (03.12): the fresh launch, the clone, JURO and the follow-up that settles a sent task
+  for (const kind of ["tt.launch", "tt.clone", "tt.juro", "tt.follow"]) assert.equal(teamAllowsJob("tt", kind, GLO2), true, `glo-02 tt/${kind}`);
   for (const [scope, kind] of [
     ["sn", "sn.launch"],
     ["gg", "gg.clone"],
     ["gg", "gg.launch"],
-    ["tt", "tt.launch"],
-    ["tt", "tt.follow"],
+    ["gg", "gg.juro"],
+    // the TikTok lane carries TikTok kinds only, and no other lane carries them
+    ["tt", "gg.launch"],
+    ["tt", "sn.launch"],
+    ["tt", "hs.lion"],
+    ["tt", "nonsense"],
+    ["gg", "tt.launch"],
+    ["hs", "tt.launch"],
     ["mo", "tool.follow"],
   ] as const) {
     assert.equal(teamAllowsJob(scope, kind, GLO2), false, `glo-02 ${scope}/${kind}`);
@@ -472,10 +502,13 @@ test("glo-04 has no TOOL rail — no TOOL-listed account is ever its HS one", ()
   }
 });
 
-test("glo-04 reaches exactly the HS surface through LION — GLO-02's routes minus TOOL's", () => {
+test("glo-04 reaches exactly the HS surface through LION — GLO-02's routes minus TOOL's and TikTok's", () => {
   const allowed = ROUTES.filter((r) => teamAllowsPath(r, GLO4));
   const tool = ["/api/hs/tool-duplicate", "/api/hs/tool-launch", "/api/tool/ready"];
-  assert.deepEqual(allowed, ROUTES.filter((r) => teamAllowsPath(r, GLO2) && !tool.includes(r)));
+  // GLO-02 got the TikTok boards on 03.12; GLO-04 was not asked for them
+  const tiktok = ROUTES.filter((r) => r === "/tiktok" || r.startsWith("/tiktok/") || r === "/api/tiktok-tasks" || r.startsWith("/api/tiktok/"));
+  assert.equal(tiktok.length, 13, "the walk sees every TikTok route");
+  assert.deepEqual(allowed, ROUTES.filter((r) => teamAllowsPath(r, GLO2) && !tool.includes(r) && !tiktok.includes(r)));
   assert.ok(allowed.includes("/api/hs/launch") && allowed.includes("/api/hs/duplicate") && allowed.includes("/api/hs/jurar"));
   assert.ok(allowed.includes("/users") && allowed.includes("/accounts") && allowed.includes("/clone"));
   for (const p of [
@@ -491,6 +524,7 @@ test("glo-04 reaches exactly the HS surface through LION — GLO-02's routes min
     "/api/vc/launch",
     "/api/google/launch",
     "/api/tiktok/launch",
+    "/api/tiktok-tasks",
     "/api/snap/launch",
     "/api/geo/cities",
     "/api/blob-upload",
@@ -501,6 +535,7 @@ test("glo-04 reaches exactly the HS surface through LION — GLO-02's routes min
     "/av/keys",
     "/google",
     "/tiktok",
+    "/tiktok/clone",
     "/snap",
   ]) {
     assert.equal(teamAllowsPath(p, GLO4), false, p);
@@ -526,6 +561,9 @@ test("launch queue on glo-04: the LION submits and their follow-ups only — nev
     ["sn", "sn.launch"],
     ["gg", "gg.launch"],
     ["tt", "tt.launch"],
+    ["tt", "tt.clone"],
+    ["tt", "tt.juro"],
+    ["tt", "tt.follow"],
     ["xx", "hs.lion"],
   ] as const) {
     assert.equal(teamAllowsJob(scope, kind, GLO4), false, `glo-04 ${scope}/${kind}`);

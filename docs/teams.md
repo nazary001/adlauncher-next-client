@@ -12,7 +12,8 @@ the server of that build). Unset = `glo-01` = the launcher as it always was.
 | Local folder | `GC-coding/adlauncher-mongo` | `GC-coding/adLauncher_glo-2` | `GC-coding/adLauncher_glo-4` |
 | Partners | HS, MO, AIF, AV, VC | HS only | HS only |
 | HS launch channels | LION, FB token, TOOL | LION, TOOL (since 09.11) | LION only (no TOOL key yet) |
-| Platform tabs | Facebook, TikTok, Google, Snapchat | Facebook only | Facebook only |
+| Platform tabs | Facebook, TikTok, Google, Snapchat | Facebook, TikTok (since 03.12) | Facebook only |
+| TikTok advertisers | the ones tiktok-weapon lists its key | the ones tiktok-weapon lists ITS key (none on 03.12 — see below) | — |
 | Owner tools | all | Account access, Team logins | Account access, Team logins |
 | Logins | the shared tools directory (`gc.up_users`) | its own list (`gc_glo02.up_users`) | its own list (`gc_glo04.up_users`) |
 | Mongo database (same cluster) | `gc` | `gc_glo02` | `gc_glo04` |
@@ -50,15 +51,25 @@ on its own:
   account assignments and campaign templates live in the team's own database. A build refuses to run
   on another team's.
 - **Sessions** — own `AUTH_SECRET` per team, and the cookie carries the team as well.
-- A LION key whose acronym names another team is refused outright (`lion_team_mismatch`).
+- A LION key whose acronym names another team is refused outright (`lion_team_mismatch`) — by the
+  LION client and by the tiktok-weapon client, which rides the same key.
+- **TikTok advertisers** — here the PARTNER separates: tiktok-weapon lists a key only the TikTok
+  advertisers connected for that key's LION user (probed 03.12: GLO-01's key 328 advertisers, none of
+  the 20 `TT-GC-HS-GLO-03-BR-*` that GLO-03's own tool launches on), and by its contract refuses a
+  launch on any other (403 "advertiser not allowed for the LION user" — not tried live across teams).
+  So a team's launcher is handed its own accounts by its own key; the launcher adds no
+  filter of its own. Clone sources are not separated, as on Facebook; a JURO stays on the source's own
+  advertiser, so it works only for a campaign that runs on one of the team's.
 
 ## Environment of a team other than GLO-01
 
 Own values — never copied from another team: `NEXT_PUBLIC_ADL_TEAM`, `MONGODB_DB`, `AUTH_SECRET`,
-`CRON_SECRET`, `LION_TOKEN`, `LION_ACR`, `ADL_SELF_ORIGIN`. Shared: `MONGODB_URI`, the four
-`CREATIVES_S3_*`. Not set at all: every `FB_*` token, `HS_PAGES_API_*`, `TOOL_SESSIONS_*`,
-`STRAPI_TOOLS_URL`, the `NEXT_PUBLIC_*_ENABLED` flags of rails the team does not have. See
-`.env.example`.
+`CRON_SECRET`, `LION_TOKEN`, `LION_ACR`, `ADL_SELF_ORIGIN` — and `TOOL_SESSIONS_API_KEY` on a team
+with the TOOL rail (GLO-02). Shared: `MONGODB_URI`, the four `CREATIVES_S3_*`, `GEMINI_API_KEY` (the
+TikTok card's avatar "Generate"). Not set at all: every `FB_*` token, `HS_PAGES_API_*`,
+`STRAPI_TOOLS_URL`, `TIKTOK_WEAPON_TOKEN` (the TikTok rail rides the team's `LION_TOKEN`; a copy of
+another team's bearer would launch on that team's advertisers), the `NEXT_PUBLIC_*_ENABLED` flags of
+rails the team does not have — GLO-02 sets `NEXT_PUBLIC_TIKTOK_ENABLED=1`. See `.env.example`.
 
 ## Team logins (both teams) — Owner tools → Team logins (`/users`)
 
@@ -192,8 +203,8 @@ must be updated in the same commit.
 
 - **Another partner / the FB-token or TOOL rail / a platform tab** — add it to `partners` /
   `hsChannels` / `platforms`, give the Vercel project that rail's own credentials, redeploy. Google
-  and TikTok additionally hard-code the first team's account book (`lib/google-bid.ts`,
-  `GLO-HS-NNN`) — scope it per team before switching them on.
+  additionally hard-codes the first team's account book (`lib/google-bid.ts`, `GLO-HS-NNN`) — scope
+  it per team before switching it on. TikTok has no such book (GLO-02 got it 03.12, next section).
 - **The fanka gate** — the registry keeps one HS fanpage list per team and each launcher reads its
   own (`/fb/api/v1/pages?team=glo-02`, `lib/team.ts` `teamPagesQuery`). Once that list holds the
   team's fanpages (13.10: none of GLO-02's 5): `pagesRegistry: true` and set `HS_PAGES_API_URL` /
@@ -201,6 +212,35 @@ must be updated in the same commit.
 - **City targeting on TOOL launches** (GLO-01 since 18.11) — `cityTargeting: true`; the search signs
   with the team's own FB tokens (`lib/city-search.ts`), so the Vercel project needs at least one live
   launch token. Contract: the TOOL channel spec §6.
+
+## TikTok on a team other than GLO-01 (GLO-02 since 03.12)
+
+The same boards as the first team's — Launch (`/tiktok`), Clone · JURO (`/tiktok/clone`), the task
+drawer — through the partner's tiktok-weapon, under the team's own LION key. In the code it is one
+word, `"tiktok"` in the team's `platforms` (`lib/team.ts`); the routes, the queue kinds (`tt.*`) and
+the header tab follow from it, and the team's rows live in its own database like everything else.
+
+What the team's deployment needs:
+
+1. `NEXT_PUBLIC_TIKTOK_ENABLED=1` in its Vercel project, then a new build (the flag is build-time;
+   without it the tab is the dormant "in development" cue and `/api/tiktok*` answers
+   `tiktok_rail_disabled`).
+2. Nothing else of its own: the bearer is the team's `LION_TOKEN`, the acronym in the name previews
+   its `LION_ACR`. `GEMINI_API_KEY` (shared) only lights the avatar "Generate" button.
+3. **Its TikTok ad accounts at the partner.** tiktok-weapon answers a key it does not know
+   `401 invalid api key` (GLO-02's on 03.12; GLO-03's own tool saw the same until 20.11). The accounts
+   are connected in TikTok Weapon itself — https://tiktok-weapon.highstakes.tech → Connections, signed
+   in with the team's LION login: New Connection for the TikTok profile, Sync, enable the Business
+   Center, pick the team's accounts → "Activate on Lion" (HS guide: lion.highstakes.tech/guides,
+   "TikTok — connecting BC to Weapon") — and each needs a pixel LION knows before the partner marks it
+   `launch_eligible`. Until then the boards say so in one sentence ("TikTok Weapon does not know the
+   GLO-02 LION key yet: connect the team's TikTok accounts …") and launch nothing; once the partner
+   lists the accounts they are in the pickers on the next load of a board (its Retry asks at once) —
+   no change in the launcher. A list that was read is kept 10 minutes per instance.
+
+Not there for any team: Account access (`/accounts`) splits Facebook ad accounts only, and the
+per-account launch limit is Facebook's — every login of the team sees every TikTok advertiser its key
+is given.
 
 ## Another team (GLO-04 was added this way on 26.11)
 
