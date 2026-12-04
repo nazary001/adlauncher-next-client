@@ -74,6 +74,8 @@ test("the card's Conversion source: Default (and a card without the pick) sends 
   assert.ok(!("conversion_source" in d.wire));
   // The vocabulary is the partner's: exactly these two, Default first (what a new card starts on).
   assert.deepEqual(TIKTOK_CONVERSION_SOURCES.map((o) => o.value), ["default", "new"]);
+  // the partner's own labels, letter for letter (its launcher's dropdown — owner's screenshot 04.12)
+  assert.deepEqual(TIKTOK_CONVERSION_SOURCES.map((o) => o.label), ["Old - Default (Page default)", "New - Ditus (Viewable ad)"]);
   // Anything else is refused by the shared validator before it can reach the partner.
   assert.match((built({ ...DRAFT, conversionSource: "old" }) as { refusal: string }).refusal, /Unknown conversion source/);
 });

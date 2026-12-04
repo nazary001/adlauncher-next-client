@@ -56,14 +56,15 @@ const hid = (id: string) => `ttc:${id}`;
 type BoardMode = Exclude<TiktokKind, "launch">;
 
 /** A clone row's conversion-source pick: "" = same as the source (the partner keeps the source's
- *  own when the field is omitted), or LION's "Conversion source" — Default / New. */
+ *  own when the field is omitted), or LION's "Conversion source" — the old one / the new one, under
+ *  the partner's own labels. */
 type ConvPick = "" | TiktokConversionSource;
 
 /** The picker's three answers, in the order it shows them. */
 const CONV_PICKS: readonly { value: ConvPick; label: string; hint: string }[] = [
   { value: "", label: "As source", hint: "each clone keeps its source's own" },
-  { value: "default", label: "Default", hint: "every clone on the default source — a NEW-PX-SRC source loses the tag" },
-  { value: "new", label: "New", hint: "px_src=1 on the link + the locked NEW-PX-SRC name tag" },
+  { value: "default", label: tiktokConversionSourceLabel("default"), hint: "every clone on the old, default source — a NEW-PX-SRC source loses the tag" },
+  { value: "new", label: tiktokConversionSourceLabel("new"), hint: "px_src=1 on the link + the locked NEW-PX-SRC name tag" },
 ];
 
 /** One source-campaign row: the LION-read facts + the editable clone overrides. */
@@ -901,7 +902,7 @@ export function TiktokCloneBoard({
                   JURO cannot change a publication's link, so it always keeps the source's. */}
               {mode === "clone" ? (
                 <Field label="Conversion source" hint={allConvSource === null ? "rows differ — a click here sets every row" : `${CONV_PICKS.find((o) => o.value === allConvSource)?.hint ?? ""} · a row can set its own`}>
-                  <div role="radiogroup" aria-label="Conversion source for every row" className="grid grid-cols-3 overflow-hidden rounded-xl border border-line bg-surface2/50 p-0.5">
+                  <div role="radiogroup" aria-label="Conversion source for every row" className="grid grid-cols-1 gap-0.5 overflow-hidden rounded-xl border border-line bg-surface2/50 p-0.5">
                     {CONV_PICKS.map((opt) => {
                       const active = allConvSource === opt.value;
                       return (
@@ -914,7 +915,7 @@ export function TiktokCloneBoard({
                           title={opt.hint}
                           onClick={() => setAllConvSource(opt.value)}
                           className={
-                            "h-8 rounded-[10px] text-[11.5px] font-semibold transition-all duration-150 " +
+                            "h-8 truncate rounded-[10px] px-3 text-left text-[11.5px] font-semibold transition-all duration-150 " +
                             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 " +
                             (active ? "bg-accent/20 text-[#9db8ff] shadow-[inset_0_0_0_1px_rgba(122,150,255,0.35)]" : "text-dim hover:text-ink")
                           }
@@ -1259,7 +1260,7 @@ export function TiktokCloneBoard({
                                   className="inline-flex items-center rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wide text-[#9db8ff]"
                                   title={
                                     mode === "clone"
-                                      ? "The source runs on the NEW conversion source (px_src=1) — a clone keeps it unless you pick Default for the row"
+                                      ? `The source runs on the NEW conversion source (px_src=1) — a clone keeps it unless you pick "${tiktokConversionSourceLabel("default")}" for the row`
                                       : "The source runs on the NEW conversion source (px_src=1) — a JURO always keeps it"
                                   }
                                 >
@@ -1569,12 +1570,12 @@ export function TiktokCloneBoard({
                                 aria-label="Conversion source"
                                 title={
                                   r.convSource === "new"
-                                    ? "Conversion source: New — LION adds px_src=1 to the clone's link and the locked NEW-PX-SRC tag to its name"
+                                    ? `Conversion source: ${tiktokConversionSourceLabel("new")} — LION adds px_src=1 to the clone's link and the locked NEW-PX-SRC tag to its name`
                                     : r.convSource === "default"
-                                      ? "Conversion source: Default — the clone runs on the default source even when its source carries NEW-PX-SRC"
-                                      : `Conversion source: same as the source${info ? (srcNew ? " — New (the source carries NEW-PX-SRC)" : " — Default") : ""}. Pick Default or New to change it for this clone`
+                                      ? `Conversion source: ${tiktokConversionSourceLabel("default")} — the clone runs on the old source even when its source carries NEW-PX-SRC`
+                                      : `Conversion source: same as the source${info ? (srcNew ? ` — ${tiktokConversionSourceLabel("new")} (the source carries NEW-PX-SRC)` : ` — ${tiktokConversionSourceLabel("default")}`) : ""}. Pick another one to change it for this clone`
                                 }
-                                className={cellSelect + " pl-10" + (r.convSource ? " border-accent/50 text-[#9db8ff]" : "")}
+                                className={cellSelect + " truncate pl-10" + (r.convSource ? " border-accent/50 text-[#9db8ff]" : "")}
                               >
                                 {CONV_PICKS.map((o) => (
                                   <option key={o.value || "source"} value={o.value} className="bg-surface text-ink">
@@ -1749,7 +1750,7 @@ export function TiktokCloneBoard({
                       <p key={r.id} className="text-[12px] text-dim">
                         <span className="text-ink">{namePreview}</span> → {n} cop{n === 1 ? "y" : "ies"} @ ${moneyLabel(r.budget)}/day
                         <span className="text-[#9db8ff]"> · {bidText}</span>
-                        {mode === "clone" && r.convSource ? <span className="text-[#9db8ff]"> · {tiktokConversionSourceLabel(r.convSource)} source</span> : null}
+                        {mode === "clone" && r.convSource ? <span className="text-[#9db8ff]"> · {tiktokConversionSourceLabel(r.convSource)}</span> : null}
                         <span className={r.advertiser && mode === "clone" ? "text-[#9db8ff]" : "text-faint"}>
                           {" "}
                           · → {t?.name || (mode === "juro" ? r.info?.accountName || "source advertiser" : "—")}

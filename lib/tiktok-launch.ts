@@ -44,12 +44,13 @@ export const tiktokModeLabel = (mode: string): string => MODE_BY_VALUE.get(mode)
 /** The partner's `conversion_source` — the "Conversion source" pick of LION's own TikTok launcher
  *  (live on TikTok since 26.11.2026; the validator's sentence: `conversion_source must be "default"
  *  or "new"`). "new" makes LION add `px_src=1` to the link and the locked `NEW-PX-SRC` tag to the
- *  campaign name — the two travel together, HS's reports read the tag. */
+ *  campaign name — the two travel together, HS's reports read the tag. The LABELS are the partner's
+ *  own, letter for letter (its launcher's dropdown, owner's screenshot 04.12: «вот так подпиши»). */
 export type TiktokConversionSource = "default" | "new";
 
 export const TIKTOK_CONVERSION_SOURCES: readonly { value: TiktokConversionSource; label: string; hint: string }[] = [
-  { value: "default", label: "Default", hint: "The default conversion source — LION builds the link and the name as before." },
-  { value: "new", label: "New", hint: "The new conversion source — LION adds px_src=1 to the link and the locked NEW-PX-SRC tag to the campaign name." },
+  { value: "default", label: "Old - Default (Page default)", hint: "The old, default conversion source — LION builds the link and the name as before." },
+  { value: "new", label: "New - Ditus (Viewable ad)", hint: "The new conversion source — LION adds px_src=1 to the link and the locked NEW-PX-SRC tag to the campaign name." },
 ] as const;
 
 /** The locked name tag LION writes for the new source (never ours to put into the suffix). */
@@ -72,7 +73,7 @@ export function tiktokConversionSourceWire(raw: unknown, kind: "launch" | "clone
   if (!v) return {};
   if (v === "new") return { value: "new" };
   if (v === "default") return kind === "clone" ? { value: "default" } : {};
-  return { refusal: `Unknown conversion source "${v}" — pick Default or New` };
+  return { refusal: `Unknown conversion source "${v}" — pick ${TIKTOK_CONVERSION_SOURCES.map((o) => `"${o.label}"`).join(" or ")}` };
 }
 
 /** TikTok refuses a daily budget under 20.00 (partner docs: "smaller values return 400 and are

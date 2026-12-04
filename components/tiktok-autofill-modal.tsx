@@ -484,7 +484,7 @@ function ChangeAllPanel({ cards, names, advertiserOptions, configs, landings, id
           "Conversion source",
           tiktokConversionSourceLabel(draft.conversionSource),
           <>
-            <div role="radiogroup" aria-label="Conversion source for every campaign" className="grid grid-cols-2 gap-1.5 sm:max-w-[352px]">
+            <div role="radiogroup" aria-label="Conversion source for every campaign" className="grid grid-cols-2 gap-1.5 sm:max-w-[480px]">
               {TIKTOK_CONVERSION_SOURCES.map((o) => {
                 const on = draft.conversionSource === o.value;
                 return (
@@ -705,7 +705,7 @@ const FIELDS: { key: FieldKey; label: string; preview: (c: TiktokCard) => string
   { key: "advertiser", label: "Advertiser + Pixel", preview: (c) => (c.advertiser ? `${c.advertiser}${c.pixel ? ` · ${c.pixel}` : ""}` : "—") },
   { key: "budget", label: "Budget", preview: (c) => c.budget || "—" },
   { key: "mode", label: "Mode", preview: (c) => (c.bid ? `${c.mode} · ${c.bid}` : c.mode) },
-  { key: "source", label: "Conversion Source", preview: (c) => tiktokConversionSourceLabel(c.conversionSource === "new" ? "new" : "default") },
+  { key: "source", label: "Conversion source", preview: (c) => tiktokConversionSourceLabel(c.conversionSource === "new" ? "new" : "default") },
   { key: "landing", label: "Landing URL", preview: (c) => c.landingUrl || "—" },
   { key: "name", label: "Campaign Name", preview: (c) => c.suffix || "(no custom tail)" },
   { key: "mosh", label: "MOSH", preview: (c) => String(c.mosh) },

@@ -36,7 +36,7 @@ import { useWaveHold } from "./wave-hold";
 import { WAVE_ACCEPTED_NOTE, WAVE_HELD_NOTE, WAVE_RELEASED_NOTE } from "./wave-hold-core";
 import { makeGate } from "@/lib/launch-guards";
 import { moneyLabel, parseMoney } from "@/lib/types";
-import { tiktokBidPlan, tiktokResolvePixel, type TiktokLaunchShotIn } from "@/lib/tiktok-launch";
+import { tiktokBidPlan, tiktokConversionSourceLabel, tiktokResolvePixel, type TiktokLaunchShotIn } from "@/lib/tiktok-launch";
 import { type TiktokAutofillPatch, tiktokAutofillCards, tiktokAutofillNote, undoTiktokAutofill } from "@/lib/tiktok-autofill";
 import { TIKTOK_ADVERTISER_ROW_FIELDS, tiktokAdvertiserRow, tiktokAdvertiserRowHint, tiktokAdvertiserRowNote } from "@/lib/tiktok-advertiser-row";
 import { ensureCreativeUploaded, uploadCreativeBlob } from "./creative-uploads";
@@ -624,7 +624,7 @@ export function TiktokLaunchBoard({ user }: { user?: SessionUser }) {
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[12.5px] font-medium text-ink">{v.target?.name || "No advertiser"}</span>
                       <span className={"block truncate text-[10.5px] " + (v.ready ? "text-faint" : v.card.state === "ok" ? "text-launch2" : "text-warn")}>
-                        {v.ready ? `${v.card.countries.join("+") || "—"}${v.card.smartPlus ? " · Smart+" : ""}${v.card.conversionSource === "new" ? " · New source" : ""}` : v.why}
+                        {v.ready ? `${v.card.countries.join("+") || "—"}${v.card.smartPlus ? " · Smart+" : ""}${v.card.conversionSource === "new" ? ` · ${tiktokConversionSourceLabel("new")}` : ""}` : v.why}
                       </span>
                     </span>
                     <span className="shrink-0 font-mono text-[11.5px] tabular-nums text-dim">${moneyLabel(v.card.budget)}</span>
@@ -717,7 +717,7 @@ export function TiktokLaunchBoard({ user }: { user?: SessionUser }) {
                       <p key={v.card.id} className="text-[11.5px] leading-snug text-dim">
                         <span className="text-ink">{v.target?.name}</span> → ${moneyLabel(v.card.budget)}/day · {v.card.countries.join("+")}
                         {v.card.smartPlus ? ` · Smart+${v.card.cbo ? " CBO" : ""}` : ""}
-                        {v.card.conversionSource === "new" ? " · New source" : ""}
+                        {v.card.conversionSource === "new" ? ` · ${tiktokConversionSourceLabel("new")}` : ""}
                         <span className="text-[#9db8ff]"> · {bidText}</span>
                       </p>
                     );

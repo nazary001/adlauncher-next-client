@@ -784,9 +784,9 @@ export function TiktokLaunchCard({
             <div className={dim} inert={fieldsLocked || undefined}>
               <Field
                 label="Conversion source"
-                tip={"LION's own launcher pick (conversion_source). Default: the link and the name are built as before. New: LION adds px_src=1 to the link and a locked NEW-PX-SRC tag to the campaign name — HS's reports read that tag. A clone keeps its source's pick unless you change it on the Clone board."}
+                tip={`LION's own launcher pick (conversion_source), named as in LION's launcher. ${TIKTOK_CONVERSION_SOURCES[0].label}: the link and the name are built as before. ${TIKTOK_CONVERSION_SOURCES[1].label}: LION adds px_src=1 to the link and a locked NEW-PX-SRC tag to the campaign name — HS's reports read that tag. A clone keeps its source's pick unless you change it on the Clone board.`}
               >
-                <div id={ids.source} role="radiogroup" aria-label="Conversion source" className="grid grid-cols-2 gap-1.5 sm:max-w-[352px]">
+                <div id={ids.source} role="radiogroup" aria-label="Conversion source" className="grid grid-cols-2 gap-1.5 sm:max-w-[480px]">
                   {TIKTOK_CONVERSION_SOURCES.map((o) => {
                     const on = conversionSource === o.value;
                     return (
