@@ -17,7 +17,10 @@ import {
   tiktokGeoLabel,
   tiktokJuroWire,
   tiktokLandingBase,
+  tiktokConversionSourceWire,
+  tiktokCopyTags,
   tiktokLandingSegments,
+  tiktokLaunchTags,
   tiktokLaunchWire,
   tiktokLocalesWire,
   tiktokModeKind,
@@ -171,14 +174,73 @@ test("full name preview: source marker inside the head, Smart+ tag before our su
   assert.equal(tiktokNamePreview({ head, suffix: "s", kind: "juro", sourceId: "1876" }), `${head} (JURO_FROM=1876) | s`);
 });
 
+// Real names of 04.12.2026, born through this console:
+//   {HS-DNzb} (GLO-01) [104|AR,CL,CO,ES,MX,PE,UY|ALL] (ht/captcha-6/cars/es/) | Smart+ | ViewContent | 04.12 - Devich - GC-Launcher - CARS - WOMAN0412
+//   {HS-Zpgn} (GLO-01) [103|WW|ES] (ht/captcha-6/cars/es/) (CLONE_FROM=1883615130316114) | NEW-PX-SRC | 04.12 - ANNA - Margo - GC-Launcher
+test("full name preview: LION's locked tags sit after the Smart+ tag — the event, then the conversion-source marker", () => {
+  const head = "{HS-____} (GLO-01) [cl|US|EN] (ht/x/)";
+  assert.deepEqual(tiktokLaunchTags(), ["ViewContent"]);
+  assert.deepEqual(tiktokLaunchTags("default"), ["ViewContent"]);
+  assert.deepEqual(tiktokLaunchTags("new"), ["ViewContent", "NEW-PX-SRC"]);
+  assert.equal(tiktokNamePreview({ head, suffix: "s", kind: "launch", tags: tiktokLaunchTags() }), `${head} | ViewContent | s`);
+  assert.equal(tiktokNamePreview({ head, suffix: "s", kind: "launch", smartPlus: "adgroup", tags: tiktokLaunchTags("new") }), `${head} | Smart+ | ViewContent | NEW-PX-SRC | s`);
+  assert.equal(tiktokNamePreview({ head, suffix: "s", kind: "clone", sourceId: "1876", tags: ["NEW-PX-SRC"] }), `${head} (CLONE_FROM=1876) | NEW-PX-SRC | s`);
+});
+
+test("a copy's locked tags: everything but the marker carries over; the marker follows the pick, or the source when nothing is picked", () => {
+  // No pick — the partner keeps the source's own conversion source.
+  assert.deepEqual(tiktokCopyTags(["ViewContent"]), ["ViewContent"]);
+  assert.deepEqual(tiktokCopyTags(["ViewContent", "NEW-PX-SRC"]), ["ViewContent", "NEW-PX-SRC"]);
+  assert.deepEqual(tiktokCopyTags(["ViewContent", "NEW-PX-SRC"], ""), ["ViewContent", "NEW-PX-SRC"]);
+  // New on a default source adds the marker LAST; on a source that has it nothing doubles.
+  assert.deepEqual(tiktokCopyTags(["ViewContent", "3 ADG"], "new"), ["ViewContent", "3 ADG", "NEW-PX-SRC"]);
+  assert.deepEqual(tiktokCopyTags(["NEW-PX-SRC"], "new"), ["NEW-PX-SRC"]);
+  assert.deepEqual(tiktokCopyTags([], "new"), ["NEW-PX-SRC"]);
+  // Default takes it off.
+  assert.deepEqual(tiktokCopyTags(["ViewContent", "NEW-PX-SRC"], "default"), ["ViewContent"]);
+  assert.deepEqual(tiktokCopyTags([], "default"), []);
+  // A source's own marker keeps its spelling.
+  assert.deepEqual(tiktokCopyTags(["NEW-ROAS-SRC"], ""), ["NEW-ROAS-SRC"]);
+});
+
+test("conversion source on the wire: a fresh launch names only New; a clone's empty pick keeps the source's", () => {
+  assert.deepEqual(tiktokConversionSourceWire(undefined, "launch"), {});
+  assert.deepEqual(tiktokConversionSourceWire("", "launch"), {});
+  assert.deepEqual(tiktokConversionSourceWire("default", "launch"), {});
+  assert.deepEqual(tiktokConversionSourceWire("new", "launch"), { value: "new" });
+  assert.deepEqual(tiktokConversionSourceWire("", "clone"), {});
+  assert.deepEqual(tiktokConversionSourceWire("default", "clone"), { value: "default" });
+  assert.deepEqual(tiktokConversionSourceWire(" new ", "clone"), { value: "new" });
+  // The partner's own sentence is `conversion_source must be "default" or "new"` — refused here first.
+  assert.match(refusalOf(tiktokConversionSourceWire("NEW", "launch")), /Unknown conversion source "NEW"/);
+  assert.match(refusalOf(tiktokConversionSourceWire("roas", "clone")), /Unknown conversion source/);
+});
+
 test("link preview: bare landing + LION's TikTok tracking tail", () => {
   const segs = tiktokLandingSegments("https://guide-choice.com/ht/x/?a=1", { acr: "GLO-01", pixel: "CGUJ" });
   assert.equal(segs[0].text, "https://guide-choice.com/ht/x/");
   assert.equal(segs[0].role, "slug");
   const all = segs.map((s) => s.text).join("");
   assert.match(all, /\?utm_source=tiktok&utm_campaign=__CAMPAIGN_ID__/);
-  assert.match(all, /&mb=glo-01&pixel=CGUJ&cl=NN&event=Purchase/);
+  // This console names no optimisation event, so the partner's own default rides: ViewContent.
+  assert.match(all, /&mb=glo-01&pixel=CGUJ&cl=NN&event=ViewContent&fire=click&pixel_mode=single$/);
+  assert.ok(!all.includes("px_src"));
   assert.deepEqual(tiktokLandingSegments("nope"), []);
+});
+
+// Live links 04.12.2026 — default: …&utm_campaign=__CAMPAIGN_ID__&utm_content=…&mb=glo-01&pixel=…&cl=1&event=…&fire=click&pixel_mode=single
+//                        new:     …&utm_campaign=__CAMPAIGN_ID__&px_src=1&utm_content=…&mb=glo-01&pixel=…&cl=1&event=…
+test("link preview: the new conversion source puts px_src=1 after the campaign id and ends the tail at the event", () => {
+  const segs = tiktokLandingSegments("https://guide-choice.com/ht/x/", { acr: "GLO-01", pixel: "CGUJ", conversionSource: "new" });
+  assert.equal(
+    segs.map((s) => s.text).join(""),
+    "https://guide-choice.com/ht/x/?utm_source=tiktok&utm_campaign=__CAMPAIGN_ID__&px_src=1&utm_content=__AID__&utm_term=__PLACEMENT__&utm_id=__SITE_ID__-__PUBLISHER_ID__&mb=glo-01&pixel=CGUJ&cl=NN&event=ViewContent",
+  );
+  assert.deepEqual(segs.find((s) => s.role === "source"), { text: "&px_src=1", role: "source" });
+  // "default" and no pick read the same.
+  const plain = (cs?: string) => tiktokLandingSegments("https://guide-choice.com/ht/x/", { acr: "GLO-01", pixel: "CGUJ", ...(cs ? { conversionSource: cs } : {}) });
+  assert.deepEqual(plain("default"), plain());
+  assert.equal(plain().some((s) => s.role === "source"), false);
 });
 
 test("geo label for the monitor column", () => {
@@ -246,6 +308,20 @@ test("launch wire: the documented body, nothing else", () => {
   assert.ok(!json.includes("targeting"));
   assert.ok(!json.includes("postback_url"));
   assert.ok(!json.includes("mosh")); // default false is simply omitted
+  assert.ok(!json.includes("conversion_source")); // the default source is the absence of the field
+});
+
+test("launch wire: the New conversion source rides as conversion_source: \"new\"; Default rides as no field at all", () => {
+  const fresh = wireOf({ conversionSource: "new" });
+  assert.ok(!("refusal" in fresh));
+  assert.equal(fresh.wire.conversion_source, "new");
+  const plain = wireOf();
+  const dflt = wireOf({ conversionSource: "default" });
+  assert.ok(!("refusal" in plain) && !("refusal" in dflt));
+  assert.deepEqual(dflt.wire, plain.wire);
+  // Everything else on the wire is untouched by the pick.
+  assert.deepEqual({ ...fresh.wire, conversion_source: undefined }, { ...plain.wire, conversion_source: undefined });
+  assert.match(refusalOf(wireOf({ conversionSource: "newest" })), /Unknown conversion source "newest"/);
 });
 
 test("launch wire: ROAS mode, MOSH and Smart+ extras", () => {
@@ -338,6 +414,20 @@ test("clone wire: the documented body; an explicit mode drives which value rides
   assert.match(refusalOf(tiktokCloneWire({ ...CSHOT, budget: "5" }, { advertiserId: "7000000000000000001", pixelCode: "PX", nameSuffix: "s" })), /budget/i);
 });
 
+test("clone wire: no pick keeps the source's conversion source (no field); Default and New are both real instructions", () => {
+  const R = { advertiserId: "7000000000000000001", pixelCode: "PX", nameSuffix: "s" };
+  const keep = tiktokCloneWire({ ...CSHOT, conversionSource: "" }, R);
+  assert.ok(!("refusal" in keep));
+  assert.ok(!("conversion_source" in keep.wire));
+  const fresh = tiktokCloneWire({ ...CSHOT, conversionSource: "new" }, R);
+  assert.ok(!("refusal" in fresh));
+  assert.equal(fresh.wire.conversion_source, "new");
+  const dflt = tiktokCloneWire({ ...CSHOT, conversionSource: "default" }, R);
+  assert.ok(!("refusal" in dflt));
+  assert.equal(dflt.wire.conversion_source, "default");
+  assert.match(refusalOf(tiktokCloneWire({ ...CSHOT, conversionSource: "same" }, R)), /Unknown conversion source/);
+});
+
 test("JURO wire: no advertiser, no pixel, no mode", () => {
   const built = tiktokJuroWire(CSHOT, { nameSuffix: "18.09 - N - GC-Launcher - x" });
   assert.ok(!("refusal" in built));
@@ -347,6 +437,10 @@ test("JURO wire: no advertiser, no pixel, no mode", () => {
   assert.equal(inherit.wire.conversion_bid_price, undefined);
   assert.equal(inherit.label, "inherit");
   assert.match(refusalOf(tiktokJuroWire({ ...CSHOT, mode: "WARM_UP" }, { nameSuffix: "s" })), /JURO keeps/);
+  // A JURO cannot change a publication's link — a pick left on the shot never reaches the wire.
+  const picked = tiktokJuroWire({ ...CSHOT, conversionSource: "new" }, { nameSuffix: "s" });
+  assert.ok(!("refusal" in picked));
+  assert.ok(!JSON.stringify(picked.wire).includes("conversion_source"));
 });
 
 // ---------- tasks, ids ----------

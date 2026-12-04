@@ -39,6 +39,42 @@ export function tiktokModeKind(mode: string): TiktokBidKind | "unknown" {
 }
 export const tiktokModeLabel = (mode: string): string => MODE_BY_VALUE.get(mode)?.label ?? mode;
 
+// ---------- conversion source ----------
+
+/** The partner's `conversion_source` — the "Conversion source" pick of LION's own TikTok launcher
+ *  (live on TikTok since 26.11.2026; the validator's sentence: `conversion_source must be "default"
+ *  or "new"`). "new" makes LION add `px_src=1` to the link and the locked `NEW-PX-SRC` tag to the
+ *  campaign name — the two travel together, HS's reports read the tag. */
+export type TiktokConversionSource = "default" | "new";
+
+export const TIKTOK_CONVERSION_SOURCES: readonly { value: TiktokConversionSource; label: string; hint: string }[] = [
+  { value: "default", label: "Default", hint: "The default conversion source — LION builds the link and the name as before." },
+  { value: "new", label: "New", hint: "The new conversion source — LION adds px_src=1 to the link and the locked NEW-PX-SRC tag to the campaign name." },
+] as const;
+
+/** The locked name tag LION writes for the new source (never ours to put into the suffix). */
+export const TIKTOK_NEW_SOURCE_TAG = "NEW-PX-SRC";
+const SOURCE_TAGS: ReadonlySet<string> = new Set([TIKTOK_NEW_SOURCE_TAG, "NEW-ROAS-SRC"]);
+/** Is this locked name tag the marker of the new conversion source? */
+export const isTiktokSourceTag = (tag: string): boolean => SOURCE_TAGS.has(tag);
+
+export const tiktokConversionSourceLabel = (value: string): string => TIKTOK_CONVERSION_SOURCES.find((o) => o.value === value)?.label ?? value;
+
+/**
+ * A pick → what rides as `conversion_source`. A fresh launch names only what differs from the
+ * partner's own default (no pick and "default" both ride without the field — the wire of a default
+ * launch stays what it always was); a clone's empty pick keeps the SOURCE's own (the partner's rule
+ * for an omitted field), so there "default" is a real instruction and rides. JURO never takes one:
+ * it cannot change a publication's link.
+ */
+export function tiktokConversionSourceWire(raw: unknown, kind: "launch" | "clone"): { value?: TiktokConversionSource } | { refusal: string } {
+  const v = String(raw ?? "").trim();
+  if (!v) return {};
+  if (v === "new") return { value: "new" };
+  if (v === "default") return kind === "clone" ? { value: "default" } : {};
+  return { refusal: `Unknown conversion source "${v}" — pick Default or New` };
+}
+
 /** TikTok refuses a daily budget under 20.00 (partner docs: "smaller values return 400 and are
  *  never raised automatically"); 97 % of the team's book runs exactly $20. */
 export const TIKTOK_DEFAULT_BUDGET = "20,00";
@@ -250,27 +286,70 @@ export function tiktokNameHeadPreview(a: { acr?: string; countries: unknown; lan
   return `{HS-____} (${acr}) [cl|${geo}|${lang}] (${path})`;
 }
 
-/** The whole name LION will build around our suffix: the source marker sits INSIDE the head, the
- *  Smart+ tag is a locked segment before the suffix. */
-export function tiktokNamePreview(a: { head: string; suffix: string; kind: TiktokKind; sourceId?: string; smartPlus?: "" | "adgroup" | "campaign" }): string {
+/** The pixel event of a fresh launch made here. The partner optimises for ViewContent when a launch
+ *  names no `optimization_event` — this console names none — and prints the event as a locked name
+ *  tag and as `event=` in the link (every fresh launch born here 01–04.12.2026 reads this way). */
+export const TIKTOK_LAUNCH_EVENT = "ViewContent";
+
+/** The locked tags LION writes after the Smart+ tag of a FRESH launch made here, in its own order:
+ *  the event, then the conversion-source marker. */
+export function tiktokLaunchTags(conversionSource?: string): string[] {
+  return [TIKTOK_LAUNCH_EVENT, ...(conversionSource === "new" ? [TIKTOK_NEW_SOURCE_TAG] : [])];
+}
+
+/**
+ * The locked tags of a COPY, given the source's own (lib/tiktok-source parseTiktokName `tags`) and
+ * the row's conversion-source pick: everything but the marker carries over as it is; the marker is
+ * there when the pick is "new", or when nothing was picked and the source has it (an omitted field
+ * keeps the source's own — a JURO always, it takes no pick).
+ */
+export function tiktokCopyTags(sourceTags: readonly string[], pick?: string): string[] {
+  const marker = sourceTags.find(isTiktokSourceTag);
+  const rest = sourceTags.filter((t) => !isTiktokSourceTag(t));
+  const fresh = pick === "new" || (pick !== "default" && Boolean(marker));
+  return fresh ? [...rest, marker ?? TIKTOK_NEW_SOURCE_TAG] : rest;
+}
+
+/** The whole name LION will build around our suffix: the source marker sits INSIDE the head; the
+ *  Smart+ tag and then LION's other locked tags (the event, `N ADG`, the conversion-source marker)
+ *  are segments of their own before the suffix. */
+export function tiktokNamePreview(a: {
+  head: string;
+  suffix: string;
+  kind: TiktokKind;
+  sourceId?: string;
+  smartPlus?: "" | "adgroup" | "campaign";
+  tags?: readonly string[];
+}): string {
   const marker = a.kind === "clone" ? ` (CLONE_FROM=${a.sourceId ?? ""})` : a.kind === "juro" ? ` (JURO_FROM=${a.sourceId ?? ""})` : "";
   const smart = a.smartPlus === "campaign" ? " | Smart+ CBO" : a.smartPlus === "adgroup" ? " | Smart+" : "";
-  return `${a.head}${marker}${smart} | ${a.suffix}`;
+  const tags = (a.tags ?? []).map((t) => ` | ${t}`).join("");
+  return `${a.head}${marker}${smart}${tags} | ${a.suffix}`;
 }
 
 /** Role-tagged segments of the FINAL link (the FB card's coloured preview, TikTok flavour): the
- *  bare landing + LION's tracking tail as READ from the team's live campaigns 18.09. Preview only —
- *  the wire carries the bare landing and LION appends the tail itself (`cl` is LION's number). */
-export type TiktokLinkSegment = { text: string; role: "slug" | "params" | "pixel" };
-export function tiktokLandingSegments(raw: string, ctx: { acr?: string; pixel?: string } = {}): TiktokLinkSegment[] {
+ *  bare landing + LION's tracking tail as READ from the team's live campaigns (18.09; both
+ *  conversion sources 04.12). Preview only — the wire carries the bare landing and LION appends the
+ *  tail itself (`cl` is LION's number). The new source puts `px_src=1` after the campaign id and
+ *  ends the tail at the event (no `fire` / `pixel_mode`). */
+export type TiktokLinkSegment = { text: string; role: "slug" | "params" | "pixel" | "source" };
+export function tiktokLandingSegments(raw: string, ctx: { acr?: string; pixel?: string; conversionSource?: string } = {}): TiktokLinkSegment[] {
   const b = tiktokLandingBase(raw);
   if (!b) return [];
   const acr = (ctx.acr || TEAM.label).toLowerCase();
+  const fresh = ctx.conversionSource === "new";
+  const rest = `&utm_content=__AID__&utm_term=__PLACEMENT__&utm_id=__SITE_ID__-__PUBLISHER_ID__&mb=${acr}`;
   return [
     { text: b.base, role: "slug" },
-    { text: `?utm_source=tiktok&utm_campaign=__CAMPAIGN_ID__&utm_content=__AID__&utm_term=__PLACEMENT__&utm_id=__SITE_ID__-__PUBLISHER_ID__&mb=${acr}`, role: "params" },
+    ...(fresh
+      ? ([
+          { text: "?utm_source=tiktok&utm_campaign=__CAMPAIGN_ID__", role: "params" },
+          { text: "&px_src=1", role: "source" },
+          { text: rest, role: "params" },
+        ] as const)
+      : ([{ text: `?utm_source=tiktok&utm_campaign=__CAMPAIGN_ID__${rest}`, role: "params" }] as const)),
     { text: `&pixel=${ctx.pixel || "<pixel>"}`, role: "pixel" },
-    { text: "&cl=NN&event=Purchase&fire=click&pixel_mode=single", role: "params" },
+    { text: `&cl=NN&event=${TIKTOK_LAUNCH_EVENT}${fresh ? "" : "&fire=click&pixel_mode=single"}`, role: "params" },
   ];
 }
 
@@ -373,6 +452,8 @@ export type TiktokLaunchShotIn = {
   language?: string;
   mosh?: boolean;
   smartPlus?: boolean;
+  /** "new" | "default" | absent (= the partner's default source). */
+  conversionSource?: string;
   /** Smart+ only: "campaign" (CBO) | "adgroup" (default). */
   budgetLevel?: string;
   /** Smart+ only: texts BEYOND `title` (the wire list starts with the title). */
@@ -400,6 +481,8 @@ export type TiktokLaunchWire = {
   mosh?: boolean;
   campaign_kind?: "smart_plus";
   budget_level?: "campaign" | "adgroup";
+  /** Only ever "new" on a fresh launch — the default source rides without the field. */
+  conversion_source?: TiktokConversionSource;
   client_reference?: string;
 };
 
@@ -458,6 +541,8 @@ export function tiktokLaunchWire(
 
   const loc = tiktokLocalesWire(shot.countries, shot.language, r.config);
   if ("refusal" in loc) return { refusal: loc.refusal };
+  const source = tiktokConversionSourceWire(shot.conversionSource, "launch");
+  if ("refusal" in source) return { refusal: source.refusal };
 
   const smart = shot.smartPlus === true;
   const budgetLevel = String(shot.budgetLevel ?? "").trim();
@@ -508,6 +593,7 @@ export function tiktokLaunchWire(
     locales: loc.locales,
     ...(shot.mosh ? { mosh: true } : {}),
     ...(smart ? { campaign_kind: "smart_plus" as const, budget_level: (budgetLevel || "adgroup") as "campaign" | "adgroup" } : {}),
+    ...(source.value ? { conversion_source: source.value } : {}),
     ...(r.clientReference ? { client_reference: r.clientReference.slice(0, 200) } : {}),
   };
   return { wire, label: plan.label, bidKind: plan.bidKind };
@@ -562,6 +648,8 @@ export type TiktokCardDraft = {
   smartPlus: boolean;
   /** Smart+ only: the daily budget sits on the campaign (CBO) instead of the ad group. */
   cbo: boolean;
+  /** The card's Conversion source pick — absent on a card made before the pick existed (= default). */
+  conversionSource?: string;
   currency?: string;
   label?: string;
 };
@@ -594,6 +682,8 @@ export function tiktokDraftShot(d: TiktokCardDraft): TiktokLaunchShotIn {
     ...(d.language ? { language: d.language } : {}),
     ...(d.mosh ? { mosh: true } : {}),
     ...(d.smartPlus ? { smartPlus: true, budgetLevel: d.cbo ? "campaign" : "adgroup" } : {}),
+    // The default source is the absence of the field — a default card's shot is what it always was.
+    ...(d.conversionSource && d.conversionSource !== "default" ? { conversionSource: d.conversionSource } : {}),
     ...(extraTexts.length ? { adTexts: extraTexts } : {}),
     ...(extraCtas.length ? { callToActions: extraCtas } : {}),
     ...(d.currency ? { currency: d.currency } : {}),
@@ -614,6 +704,8 @@ export type TiktokCloneShotIn = {
   /** Clone only: target advertiser (the wave's when empty). */
   advertiser?: string;
   pixel?: string;
+  /** Clone only: "new" | "default"; "" / absent = keep the source's own conversion source. */
+  conversionSource?: string;
   /** Display material the board already read (the server re-reads what it can). */
   sourceName?: string;
   sourceAccount?: string;
@@ -629,6 +721,8 @@ export type TiktokCloneWire = {
   mode?: string;
   conversion_bid_price?: string;
   roas_bid?: string;
+  /** Absent = the clone keeps the source's own conversion source. */
+  conversion_source?: TiktokConversionSource;
   name_suffix: string;
 };
 
@@ -649,6 +743,8 @@ export function tiktokCloneWire(
   const plan = tiktokBidPlan({ kind: "clone", mode: String(shot.mode ?? ""), typedBid: String(shot.bid ?? ""), budget, supportedModes: r.supportedModes });
   if ("refusal" in plan) return { refusal: plan.refusal };
   if (!String(r.pixelCode ?? "").trim()) return { refusal: "Pick a pixel of the target advertiser — a clone needs one" };
+  const source = tiktokConversionSourceWire(shot.conversionSource, "clone");
+  if ("refusal" in source) return { refusal: source.refusal };
   return {
     wire: {
       source_campaign_id: campaignId,
@@ -658,13 +754,15 @@ export function tiktokCloneWire(
       ...(plan.wireMode ? { mode: plan.wireMode } : {}),
       ...(plan.conversionBidPrice ? { conversion_bid_price: plan.conversionBidPrice } : {}),
       ...(plan.roasBid ? { roas_bid: plan.roasBid } : {}),
+      ...(source.value ? { conversion_source: source.value } : {}),
       name_suffix: r.nameSuffix,
     },
     label: plan.label,
   };
 }
 
-/** POST /juro/launch/ body — always the source's advertiser, pixel, identity and mode. */
+/** POST /juro/launch/ body — always the source's advertiser, pixel, identity, mode and conversion
+ *  source (a JURO cannot change a publication's link, so a pick on the shot is never sent). */
 export function tiktokJuroWire(shot: TiktokCloneShotIn, r: { nameSuffix: string }): { wire: TiktokJuroWire; label: string } | { refusal: string } {
   const campaignId = String(shot.campaignId ?? "").trim();
   if (!TIKTOK_CAMPAIGN_ID_RE.test(campaignId)) return { refusal: "Bad source campaign id" };

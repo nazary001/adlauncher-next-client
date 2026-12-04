@@ -24,6 +24,8 @@ import {
   TIKTOK_ROAS_MAX,
   moneyText,
   tiktokCloneWire,
+  tiktokConversionSourceLabel,
+  tiktokCopyTags,
   tiktokJuroWire,
   tiktokModeKind,
   tiktokNamePreview,
@@ -32,6 +34,7 @@ import {
   todaySaoPauloDotDDMM,
   type TiktokBidKind,
   type TiktokCloneShotIn,
+  type TiktokConversionSource,
   type TiktokKind,
   type TiktokPixelLike,
 } from "@/lib/tiktok-launch";
@@ -51,6 +54,17 @@ const hid = (id: string) => `ttc:${id}`;
 
 /** The board's two modes — the partner's clone and JURO kinds (a fresh launch lives on /tiktok). */
 type BoardMode = Exclude<TiktokKind, "launch">;
+
+/** A clone row's conversion-source pick: "" = same as the source (the partner keeps the source's
+ *  own when the field is omitted), or LION's "Conversion source" — Default / New. */
+type ConvPick = "" | TiktokConversionSource;
+
+/** The picker's three answers, in the order it shows them. */
+const CONV_PICKS: readonly { value: ConvPick; label: string; hint: string }[] = [
+  { value: "", label: "As source", hint: "each clone keeps its source's own" },
+  { value: "default", label: "Default", hint: "every clone on the default source — a NEW-PX-SRC source loses the tag" },
+  { value: "new", label: "New", hint: "px_src=1 on the link + the locked NEW-PX-SRC name tag" },
+];
 
 /** One source-campaign row: the LION-read facts + the editable clone overrides. */
 type Row = {
@@ -82,6 +96,9 @@ type Row = {
   pixel: string;
   /** Row's OWN number of copies ("" = the wave default). */
   copies: string;
+  /** Conversion source of the clone ("" = same as the source; CLONE only — a JURO always keeps the
+   *  source's, it cannot change a publication's link). */
+  convSource: ConvPick;
   /** "unsure" = the row's wave got no answer and the server is being asked whether it took it
    *  (components/wave-hold-core.ts) — not fireable until it answers. */
   state: "idle" | "sending" | "ok" | "error" | "unsure";
@@ -134,7 +151,7 @@ const cellLocked = "flex h-8 items-center gap-1.5 rounded-md border border-dashe
 
 const idOk = (r: Row): boolean => TIKTOK_CAMPAIGN_ID_RE.test(r.campaignId.trim());
 
-const freshRow = (campaignId: string, n: number): Row => ({
+const freshRow = (campaignId: string, n: number, convSource: ConvPick = ""): Row => ({
   id: `tr${Date.now()}-${n}`,
   campaignId,
   info: null,
@@ -151,6 +168,7 @@ const freshRow = (campaignId: string, n: number): Row => ({
   advertiser: "",
   pixel: "",
   copies: "",
+  convSource,
   state: "idle",
 });
 
@@ -198,6 +216,8 @@ export function TiktokCloneBoard({
   const [advertiser, setAdvertiser] = useState(""); // wave target advertiser (CLONE)
   const [pixel, setPixel] = useState(""); // wave pixel code
   const [copies, setCopies] = useState("1");
+  // The conversion source the Settings picker last put on every row — rows added later start on it.
+  const [convSource, setConvSource] = useState<ConvPick>("");
   const [previewed, setPreviewed] = useState(false);
   const [firing, setFiring] = useState(false);
   const [fireNote, setFireNote] = useState<string | null>(null);
@@ -272,6 +292,19 @@ export function TiktokCloneBoard({
   /** A wave-level change (mode, target advertiser, pixel, default copies) changes what EVERY row
    *  riding the defaults would send — queued rows become drafts of that new wave. Held rows stay held. */
   const reopenQueued = () => setRows((rs) => (rs.some((r) => r.state === "ok" || r.state === "error") ? rs.map((r) => (r.state === "ok" || r.state === "error" ? { ...r, state: "idle", msg: undefined } : r)) : rs));
+  /** The Settings picker: ONE click puts the conversion source on every row (a row can still set its
+   *  own afterwards) and on the rows added later. A row it changes is a buyer's edit — a queued one
+   *  becomes a draft again; a row on its way out or held keeps its state. */
+  const setAllConvSource = (v: ConvPick) => {
+    setConvSource(v);
+    setPreviewed(false);
+    setRows((rs) =>
+      rs.map((r) => {
+        if (r.convSource === v || r.state === "sending") return r;
+        return { ...r, convSource: v, ...(r.state === "unsure" ? {} : { state: "idle" as const, msg: undefined }) };
+      }),
+    );
+  };
 
   // A wave whose request got NO answer is held until the server says whether it took it
   // (components/wave-hold-core.ts): its rows are not fireable, and nothing is built twice.
@@ -323,7 +356,7 @@ export function TiktokCloneBoard({
     if (ids.length === 0) return;
     setRows((rs) => {
       const have = new Set(rs.map((r) => r.campaignId));
-      const fresh = ids.filter((id) => !have.has(id)).map((id) => freshRow(id, ++counterRef.current));
+      const fresh = ids.filter((id) => !have.has(id)).map((id) => freshRow(id, ++counterRef.current, convSource));
       return [...rs, ...fresh].slice(0, MAX_SOURCES);
     });
     setDraftId("");
@@ -422,6 +455,9 @@ export function TiktokCloneBoard({
 
   // ---- derived: copies, destinations, pixels -------------------------------------------------
   const copiesN = Math.min(MAX_COPIES, Math.max(1, Math.round(Number(copies) || 1)));
+  /** What the Settings picker shows: the conversion source every row carries (on an empty board —
+   *  the one the next rows start on); null while the rows differ. */
+  const allConvSource: ConvPick | null = rows.length === 0 ? convSource : rows.every((r) => r.convSource === rows[0].convSource) ? rows[0].convSource : null;
   const rowCopies = (r: Row): number => {
     const n = Number(r.copies);
     return r.copies !== "" && Number.isFinite(n) && n >= 1 ? Math.min(MAX_COPIES, Math.round(n)) : copiesN;
@@ -468,9 +504,18 @@ export function TiktokCloneBoard({
       : r.info?.name || `campaign ${cid}`;
     const head = headMax > 0 && built.length > headMax ? `${built.slice(0, headMax - 1)}…` : built;
     const suffix = rowSuffix(r);
-    const full = tiktokNamePreview({ head, suffix, kind: mode, sourceId: cid, smartPlus: mode === "clone" ? parts.smartPlus : "" });
+    const full = tiktokNamePreview({
+      head,
+      suffix,
+      kind: mode,
+      sourceId: cid,
+      smartPlus: mode === "clone" ? parts.smartPlus : "",
+      // The source's own locked tags carry over; the conversion-source marker follows the row's pick
+      // (a JURO takes none — it keeps the source's).
+      tags: tiktokCopyTags(parts.tags, mode === "clone" ? r.convSource : ""),
+    });
     // `full` ends with " | <suffix>" — everything before it is LION's locked part (head + the
-    // CLONE_FROM/JURO_FROM marker + the Smart+ tag).
+    // CLONE_FROM/JURO_FROM marker + the Smart+ tag + LION's other tags).
     return { locked: full.slice(0, full.length - suffix.length - 3), suffix, full };
   };
 
@@ -485,6 +530,7 @@ export function TiktokCloneBoard({
       suffix: r.suffix.trim(),
       ...(mode === "clone" && r.advertiser ? { advertiser: r.advertiser } : {}),
       ...(mode === "clone" && r.pixel ? { pixel: r.pixel } : {}),
+      ...(mode === "clone" && r.convSource ? { conversionSource: r.convSource } : {}),
       ...(r.info?.name ? { sourceName: r.info.name } : {}),
       ...(r.info?.accountId ? { sourceAccount: r.info.accountId } : {}),
       ...(r.info?.geo ? { geo: r.info.geo } : {}),
@@ -851,6 +897,43 @@ export function TiktokCloneBoard({
                 </button>
               ) : null}
 
+              {/* conversion source — LION's own launcher pick. CLONE: one click sets every row; a
+                  JURO cannot change a publication's link, so it always keeps the source's. */}
+              {mode === "clone" ? (
+                <Field label="Conversion source" hint={allConvSource === null ? "rows differ — a click here sets every row" : `${CONV_PICKS.find((o) => o.value === allConvSource)?.hint ?? ""} · a row can set its own`}>
+                  <div role="radiogroup" aria-label="Conversion source for every row" className="grid grid-cols-3 overflow-hidden rounded-xl border border-line bg-surface2/50 p-0.5">
+                    {CONV_PICKS.map((opt) => {
+                      const active = allConvSource === opt.value;
+                      return (
+                        <button
+                          key={opt.value || "source"}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          aria-label={`Conversion source: ${opt.label}`}
+                          title={opt.hint}
+                          onClick={() => setAllConvSource(opt.value)}
+                          className={
+                            "h-8 rounded-[10px] text-[11.5px] font-semibold transition-all duration-150 " +
+                            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 " +
+                            (active ? "bg-accent/20 text-[#9db8ff] shadow-[inset_0_0_0_1px_rgba(122,150,255,0.35)]" : "text-dim hover:text-ink")
+                          }
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </Field>
+              ) : (
+                <Field label="Conversion source">
+                  <div className="flex items-center gap-1.5 rounded-lg border border-dashed border-line bg-surface2/50 px-3 py-2 text-[11px] leading-relaxed text-faint">
+                    <LockIcon className="h-3 w-3 shrink-0" />
+                    Source&apos;s own — a JURO can&apos;t change the link
+                  </div>
+                </Field>
+              )}
+
               {/* copies */}
               <Field label="Number of copies" hint={`default per source campaign · max ${MAX_COPIES} · a row can set its own`}>
                 <input
@@ -1042,7 +1125,7 @@ export function TiktokCloneBoard({
                   <span className="cr-name">Campaign</span>
                   <span className="cr-geo">Geo · Lang</span>
                   <span className="cr-dest">Destination</span>
-                  <span className="cr-bid">Mode · Bid</span>
+                  <span className="cr-bid">Mode · Bid · Conv</span>
                   <span className="cr-budget">Budget · Copies</span>
                   <span className="cr-del" />
                 </div>
@@ -1061,7 +1144,9 @@ export function TiktokCloneBoard({
                   const budgetWhy = why && why.at === "wire" && low ? why.why : null;
                   const dest = rowDest(r);
                   const name = rowName(r);
-                  const srcTail = info?.name ? parseTiktokName(info.name).suffix || info.name : "";
+                  const srcParts = info?.name ? parseTiktokName(info.name) : null;
+                  const srcTail = srcParts ? srcParts.suffix || info?.name || "" : "";
+                  const srcNew = Boolean(srcParts?.newSource);
                   return (
                     <div
                       key={r.id}
@@ -1167,6 +1252,18 @@ export function TiktokCloneBoard({
                                   }
                                 >
                                   {info.smartPlus === "campaign" ? "Smart+ CBO" : "Smart+"}
+                                </span>
+                              ) : null}
+                              {srcNew ? (
+                                <span
+                                  className="inline-flex items-center rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wide text-[#9db8ff]"
+                                  title={
+                                    mode === "clone"
+                                      ? "The source runs on the NEW conversion source (px_src=1) — a clone keeps it unless you pick Default for the row"
+                                      : "The source runs on the NEW conversion source (px_src=1) — a JURO always keeps it"
+                                  }
+                                >
+                                  NEW-PX-SRC
                                 </span>
                               ) : null}
                               {info.accountName || info.accountId ? (
@@ -1378,7 +1475,7 @@ export function TiktokCloneBoard({
 
                       {/* mode + bid */}
                       <div className="cr-bid min-w-0">
-                        <span className="cr-label">Mode · Bid</span>
+                        <span className="cr-label">Mode · Bid · Conversion source</span>
                         <div className="cr-bid-inner">
                           <div className="relative">
                             {mode === "clone" ? (
@@ -1459,6 +1556,34 @@ export function TiktokCloneBoard({
                               </>
                             )}
                           </div>
+                          {mode === "clone" ? (
+                            <div className="relative">
+                              <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 font-mono text-[9.5px] uppercase text-faint">conv</span>
+                              <select
+                                value={r.convSource}
+                                onChange={(e) => {
+                                  editRow(r.id, { convSource: e.target.value as ConvPick });
+                                  setPreviewed(false);
+                                }}
+                                disabled={badDataset}
+                                aria-label="Conversion source"
+                                title={
+                                  r.convSource === "new"
+                                    ? "Conversion source: New — LION adds px_src=1 to the clone's link and the locked NEW-PX-SRC tag to its name"
+                                    : r.convSource === "default"
+                                      ? "Conversion source: Default — the clone runs on the default source even when its source carries NEW-PX-SRC"
+                                      : `Conversion source: same as the source${info ? (srcNew ? " — New (the source carries NEW-PX-SRC)" : " — Default") : ""}. Pick Default or New to change it for this clone`
+                                }
+                                className={cellSelect + " pl-10" + (r.convSource ? " border-accent/50 text-[#9db8ff]" : "")}
+                              >
+                                {CONV_PICKS.map((o) => (
+                                  <option key={o.value || "source"} value={o.value} className="bg-surface text-ink">
+                                    {o.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          ) : null}
                         </div>
                         {bidWhy ? <p className="mt-1 text-[10px] leading-snug text-warn">{bidWhy}</p> : null}
                       </div>
@@ -1624,6 +1749,7 @@ export function TiktokCloneBoard({
                       <p key={r.id} className="text-[12px] text-dim">
                         <span className="text-ink">{namePreview}</span> → {n} cop{n === 1 ? "y" : "ies"} @ ${moneyLabel(r.budget)}/day
                         <span className="text-[#9db8ff]"> · {bidText}</span>
+                        {mode === "clone" && r.convSource ? <span className="text-[#9db8ff]"> · {tiktokConversionSourceLabel(r.convSource)} source</span> : null}
                         <span className={r.advertiser && mode === "clone" ? "text-[#9db8ff]" : "text-faint"}>
                           {" "}
                           · → {t?.name || (mode === "juro" ? r.info?.accountName || "source advertiser" : "—")}

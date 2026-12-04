@@ -18,8 +18,10 @@ import {
   TIKTOK_WAVE_ID_RE,
   isTiktokLaunchAccount,
   tiktokCloneWire,
+  tiktokCopyTags,
   tiktokGeoLabel,
   tiktokJuroWire,
+  tiktokLaunchTags,
   tiktokLaunchWire,
   tiktokNameHeadPreview,
   tiktokNamePreview,
@@ -256,7 +258,13 @@ export async function handleTiktokLaunch(req: Request): Promise<NextResponse> {
       wire: w,
       row: {
         // Provisional: LION generates the real campaign name; the pump's settle pass swaps it in.
-        name: tiktokNamePreview({ head, suffix: nameSuffix, kind: "launch", smartPlus: w.campaign_kind ? (w.budget_level === "campaign" ? "campaign" : "adgroup") : "" }).slice(0, 250),
+        name: tiktokNamePreview({
+          head,
+          suffix: nameSuffix,
+          kind: "launch",
+          smartPlus: w.campaign_kind ? (w.budget_level === "campaign" ? "campaign" : "adgroup") : "",
+          tags: tiktokLaunchTags(w.conversion_source),
+        }).slice(0, 250),
         geo: tiktokGeoLabel(w.locales.countries),
         budget: w.budget.replace(".", ","),
         advertiser: advertiserId,
@@ -278,8 +286,9 @@ export type TiktokCloneWaveBody = {
   shots?: TiktokCloneShotIn[];
 };
 
-/** The name LION will build for a copy of `src`, as far as we can know it before the task runs. */
-function provisionalCopyName(kind: "clone" | "juro", campaignId: string, sourceName: string, suffix: string): string {
+/** The name LION will build for a copy of `src`, as far as we can know it before the task runs.
+ *  `conversionSource` is the clone's own pick ("" keeps the source's; a JURO always keeps it). */
+function provisionalCopyName(kind: "clone" | "juro", campaignId: string, sourceName: string, suffix: string, conversionSource = ""): string {
   const parts = parseTiktokName(sourceName);
   // The acronym LION binds to the key; a build that was not told it carries its own team's (the key's).
   const acr = (LION_ACR || TEAM.label).toUpperCase();
@@ -288,7 +297,14 @@ function provisionalCopyName(kind: "clone" | "juro", campaignId: string, sourceN
   const head = parts.geo.length
     ? `{HS-____} (${acr}) [${cl}|${parts.geo.join(",")}|${parts.language || "ALL"}] (${parts.landingPath || "<landing>"})`
     : sourceName || `campaign ${campaignId}`;
-  return tiktokNamePreview({ head, suffix, kind, sourceId: campaignId, smartPlus: kind === "clone" ? parts.smartPlus : "" }).slice(0, 250);
+  return tiktokNamePreview({
+    head,
+    suffix,
+    kind,
+    sourceId: campaignId,
+    smartPlus: kind === "clone" ? parts.smartPlus : "",
+    tags: tiktokCopyTags(parts.tags, kind === "clone" ? conversionSource : ""),
+  }).slice(0, 250);
 }
 
 export async function handleTiktokWave(req: Request, kind: "clone" | "juro"): Promise<NextResponse> {
@@ -394,7 +410,7 @@ export async function handleTiktokWave(req: Request, kind: "clone" | "juro"): Pr
       rowKey: rowKeyOf(wire),
       wire,
       row: {
-        name: provisionalCopyName(kind, campaignId, sourceName, nameSuffix),
+        name: provisionalCopyName(kind, campaignId, sourceName, nameSuffix, "conversion_source" in wire ? wire.conversion_source : ""),
         geo: tiktokGeoLabel(parts.geo) || s(x.geo),
         budget: wire.budget.replace(".", ","),
         advertiser: advertiserId,

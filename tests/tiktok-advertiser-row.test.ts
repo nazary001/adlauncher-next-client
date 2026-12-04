@@ -46,6 +46,7 @@ const card = (over: Partial<TiktokAutofillCard> = {}): TiktokAutofillCard => ({
   suffix: "CREO",
   mosh: false,
   smartPlus: false,
+  conversionSource: "default",
   adText: "Main text",
   ctas: ["LEARN_MORE"],
   identityName: "Daily Trends",

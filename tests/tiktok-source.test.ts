@@ -51,7 +51,48 @@ test("name grammar: plain launch", () => {
     sourceKind: "",
     sourceId: "",
     smartPlus: "",
+    tags: [],
+    newSource: false,
   });
+});
+
+// Real names read from LION's TikTok metrics on 04.12.2026.
+test("name grammar: LION's locked tags (event, N ADG, conversion-source marker) are never part of the buyer's suffix", () => {
+  const fresh = parseTiktokName("{HS-DNzb} (GLO-01) [104|AR,CL,CO,ES,MX,PE,UY|ALL] (ht/captcha-6/cars/es/) | Smart+ | ViewContent | 04.12 - Devich - GC-Launcher - CARS - WOMAN0412");
+  assert.equal(fresh.smartPlus, "adgroup");
+  assert.deepEqual(fresh.tags, ["ViewContent"]);
+  assert.equal(fresh.newSource, false);
+  assert.equal(fresh.suffix, "04.12 - Devich - GC-Launcher - CARS - WOMAN0412");
+
+  const classic = parseTiktokName("{HS-OaQJ} (GLO-01) [102|ZA,NG,KE|ALL] (ht/captcha-6/cars/en/) | ViewContent | 01.12 - Mykola - GC-Launcher - ABSURD_NEW");
+  assert.equal(classic.smartPlus, "");
+  assert.deepEqual(classic.tags, ["ViewContent"]);
+  assert.equal(classic.suffix, "01.12 - Mykola - GC-Launcher - ABSURD_NEW");
+
+  // The new conversion source: a Purchase campaign carries the marker alone.
+  const newSrc = parseTiktokName("{HS-ytGF} (GLO-01) [102|WW|ES] (ht/captcha-6/cars/es/) | NEW-PX-SRC | 03.12 - [ES] - CARS - Margo - CREO - CROPTOP");
+  assert.deepEqual(newSrc.tags, ["NEW-PX-SRC"]);
+  assert.equal(newSrc.newSource, true);
+  assert.equal(newSrc.suffix, "03.12 - [ES] - CARS - Margo - CREO - CROPTOP");
+
+  const clone = parseTiktokName("{HS-Zpgn} (GLO-01) [103|WW|ES] (ht/captcha-6/cars/es/) (CLONE_FROM=1883615130316114) | NEW-PX-SRC | 04.12 - ANNA - Margo - GC-Launcher");
+  assert.equal(clone.sourceKind, "clone");
+  assert.equal(clone.newSource, true);
+  assert.equal(clone.suffix, "04.12 - ANNA - Margo - GC-Launcher");
+
+  // LION's own order with everything on (partner docs: "… | Smart+ CBO | ViewContent | 3 ADG | <name_suffix>").
+  const full = parseTiktokName("{HS-aaaa} (GLO-01) [1|US|EN] (ht/x/) | Smart+ CBO | Catalog | Search | 3 ADG | NEW-PX-SRC | 04.12 - N - GC-Launcher");
+  assert.equal(full.smartPlus, "campaign");
+  assert.deepEqual(full.tags, ["Catalog", "Search", "3 ADG", "NEW-PX-SRC"]);
+  assert.equal(full.suffix, "04.12 - N - GC-Launcher");
+
+  // A suffix that merely MENTIONS a tag is the buyer's own text; so is a stray pipe.
+  const mention = parseTiktokName("{HS-aaaa} (GLO-01) [1|US|EN] (ht/x/) | ViewContent test - Katya");
+  assert.deepEqual(mention.tags, []);
+  assert.equal(mention.suffix, "ViewContent test - Katya");
+  const stray = parseTiktokName("{HS-rujI} (GLO-01) [1|WW|ES] (ht/captcha-6/cars/es/) (CLONE_FROM=1883543474365489) | NEW-PX-SRC | | 04.12 - Lena - Margo - GC-Launcher");
+  assert.equal(stray.newSource, true);
+  assert.equal(stray.suffix, "| 04.12 - Lena - Margo - GC-Launcher");
 });
 
 test("name grammar: clone and JURO markers sit inside the head", () => {
@@ -99,6 +140,8 @@ test("name grammar: a name LION didn't build parses to empty parts, never throws
     sourceKind: "",
     sourceId: "",
     smartPlus: "",
+    tags: [],
+    newSource: false,
   });
   assert.equal(parseTiktokName("").head, "");
   assert.equal(parseTiktokName(undefined as unknown as string).head, "");

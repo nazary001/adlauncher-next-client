@@ -33,6 +33,7 @@ const card = (over: Partial<TiktokAutofillCard> = {}): TiktokAutofillCard => ({
   suffix: "CREO",
   mosh: false,
   smartPlus: false,
+  conversionSource: "default",
   adText: "Main text",
   ctas: ["LEARN_MORE"],
   identityName: "Daily Trends",
@@ -257,6 +258,7 @@ test("Undo puts back every field and the state of the cards that still exist; ca
     suffix: "t",
     budget: "40,00",
     bidding: { mode: "NORMAL_NO_BID", bid: "" },
+    conversionSource: "new",
     advertiser: { advertiser: "7000000000000000009", pixel: "" },
     adText: "x",
     ctas: ["SIGN_UP"],
@@ -318,6 +320,41 @@ test("the note names what landed, in the form's order", () => {
   assert.equal(tiktokAutofillNote({ smartPlus: { on: true, cbo: true }, mosh: false, videos: [file("v")], identity: { name: "n", files: [], url: "" } }), "identity · creatives · Smart+ · MOSH");
   assert.equal(tiktokAutofillNote({ language: "", advertiser: { advertiser: "1", pixel: "" }, adText: "t", ctas: ["LEARN_MORE"] }), "language · advertiser · ad text · CTA");
   assert.equal(tiktokAutofillNote({ landingUrl: "https://a.b/", videos: [] }), "landing · creatives (removed)");
+  assert.equal(tiktokAutofillNote({ conversionSource: "new", budget: "20,00", advertiser: { advertiser: "1", pixel: "" } }), "budget · conversion source · advertiser");
+});
+
+// ---- the conversion source (owner ask 04.12: LION's launcher pick, on every campaign at once) ----
+
+test("the conversion source lands on every picked card; a queued card it changes is a draft again", () => {
+  const cards = [card({ id: "a" }), card({ id: "b", conversionSource: "new" }), card({ id: "c", state: "ok", msg: "queued" })];
+  const res = tiktokAutofillCards(cards, { conversionSource: "new" });
+  assert.deepEqual(res.cards.map((c) => c.conversionSource), ["new", "new", "new"]);
+  assert.equal(res.changed, 2);
+  assert.equal(res.cards[1], cards[1]); // already New — the SAME object, not counted
+  assert.equal(res.cards[2].state, "idle");
+  // Back to Default.
+  const back = tiktokAutofillCards(res.cards, { conversionSource: "default" });
+  assert.deepEqual(back.cards.map((c) => c.conversionSource), ["default", "default", "default"]);
+  assert.equal(back.changed, 3);
+  // Nothing else on the card moves.
+  assert.deepEqual({ ...res.cards[0], conversionSource: "default" }, cards[0]);
+});
+
+test("Default onto a card from a tab opened before the pick existed is no change — both are the default source", () => {
+  const old = card({ id: "old", state: "ok", msg: "queued" });
+  delete (old as Partial<TiktokAutofillCard>).conversionSource;
+  assert.equal(tiktokAutofillCard(old, { conversionSource: "default" }), old);
+  assert.equal(tiktokAutofillCard(old, { conversionSource: "new" }).conversionSource, "new");
+  assert.equal(tiktokAutofillDraft(old).conversionSource, "default");
+});
+
+test("Undo puts the conversion source back where each card had it", () => {
+  const before = [card({ id: "a" }), card({ id: "b", conversionSource: "new" })];
+  const patch = { conversionSource: "default" as const };
+  const after = tiktokAutofillCards(before, patch).cards;
+  assert.deepEqual(after.map((c) => c.conversionSource), ["default", "default"]);
+  const undone = undoTiktokAutofill(after, before, patch);
+  assert.deepEqual(undone, before);
 });
 
 // ---- why the form cannot be applied yet ---------------------------------------------------------
@@ -369,7 +406,9 @@ test("the form starts from a card's own values and sends ONLY what was ticked", 
   const geo = tiktokAutofillPatch({ ...draft, countries: ["DE"], suffix: "tag" }, new Set<TiktokAutofillKey>(["countries", "tag"]));
   assert.deepEqual(geo, { countries: ["DE"], suffix: "tag" });
   const all = tiktokAutofillPatch(draft, new Set(TIKTOK_AUTOFILL_KEYS));
-  assert.deepEqual(Object.keys(all).sort(), ["adText", "advertiser", "bidding", "budget", "countries", "ctas", "identity", "landingUrl", "language", "mosh", "smartPlus", "suffix", "videos"]);
+  assert.deepEqual(Object.keys(all).sort(), ["adText", "advertiser", "bidding", "budget", "conversionSource", "countries", "ctas", "identity", "landingUrl", "language", "mosh", "smartPlus", "suffix", "videos"]);
+  assert.equal(all.conversionSource, "default");
+  assert.equal(tiktokAutofillPatch({ ...draft, conversionSource: "new" }, new Set<TiktokAutofillKey>(["conversionSource"])).conversionSource, "new");
   assert.deepEqual(all.advertiser, { advertiser: seed.advertiser, pixel: "PIX-1" });
   assert.deepEqual(all.smartPlus, { on: true, cbo: true });
   assert.equal(all.identity?.files[0].id, "av-1");

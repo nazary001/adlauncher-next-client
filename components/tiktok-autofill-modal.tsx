@@ -26,6 +26,7 @@ import {
   TIKTOK_AD_TEXTS_MAX,
   TIKTOK_BID_MAX,
   TIKTOK_BUDGET_MAX,
+  TIKTOK_CONVERSION_SOURCES,
   TIKTOK_CTAS,
   TIKTOK_CTAS_MAX,
   TIKTOK_IDENTITY_NAME_MAX,
@@ -33,6 +34,7 @@ import {
   TIKTOK_MAX_COPIES,
   TIKTOK_ROAS_MAX,
   TIKTOK_TITLE_MAX,
+  tiktokConversionSourceLabel,
   tiktokCopies,
   tiktokLandingBase,
   tiktokModeKind,
@@ -478,6 +480,36 @@ function ChangeAllPanel({ cards, names, advertiserOptions, configs, landings, id
           </>,
         )}
         {group(
+          "conversionSource",
+          "Conversion source",
+          tiktokConversionSourceLabel(draft.conversionSource),
+          <>
+            <div role="radiogroup" aria-label="Conversion source for every campaign" className="grid grid-cols-2 gap-1.5 sm:max-w-[352px]">
+              {TIKTOK_CONVERSION_SOURCES.map((o) => {
+                const on = draft.conversionSource === o.value;
+                return (
+                  <button
+                    key={o.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    aria-label={`Conversion source: ${o.label}`}
+                    onClick={() => set({ conversionSource: o.value })}
+                    className={
+                      "flex min-w-0 flex-col items-start rounded-lg border px-2.5 py-1.5 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 " +
+                      (on ? "border-accent/55 bg-accent/[0.12]" : "border-line bg-surface2/60 hover:border-line2")
+                    }
+                  >
+                    <span className={"text-[12.5px] font-semibold " + (on ? "text-ink" : "text-dim")}>{o.label}</span>
+                    <span className="w-full truncate font-mono text-[9.5px] text-faint">{o.value}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className={hint}>{TIKTOK_CONVERSION_SOURCES.find((o) => o.value === draft.conversionSource)?.hint}</p>
+          </>,
+        )}
+        {group(
           "advertiser",
           "Advertiser · Pixel",
           advLabel,
@@ -668,11 +700,12 @@ function ChangeAllPanel({ cards, names, advertiserOptions, configs, landings, id
 // ---------- Make copies ----------
 
 /** The fields the first card can push onto its copies — LION's Autofill list, in the card's order. */
-type FieldKey = "advertiser" | "budget" | "mode" | "landing" | "name" | "mosh" | "smartPlus" | "adText" | "cta" | "identity" | "videos" | "countries" | "language";
+type FieldKey = "advertiser" | "budget" | "mode" | "source" | "landing" | "name" | "mosh" | "smartPlus" | "adText" | "cta" | "identity" | "videos" | "countries" | "language";
 const FIELDS: { key: FieldKey; label: string; preview: (c: TiktokCard) => string }[] = [
   { key: "advertiser", label: "Advertiser + Pixel", preview: (c) => (c.advertiser ? `${c.advertiser}${c.pixel ? ` · ${c.pixel}` : ""}` : "—") },
   { key: "budget", label: "Budget", preview: (c) => c.budget || "—" },
   { key: "mode", label: "Mode", preview: (c) => (c.bid ? `${c.mode} · ${c.bid}` : c.mode) },
+  { key: "source", label: "Conversion Source", preview: (c) => tiktokConversionSourceLabel(c.conversionSource === "new" ? "new" : "default") },
   { key: "landing", label: "Landing URL", preview: (c) => c.landingUrl || "—" },
   { key: "name", label: "Campaign Name", preview: (c) => c.suffix || "(no custom tail)" },
   { key: "mosh", label: "MOSH", preview: (c) => String(c.mosh) },
@@ -698,6 +731,7 @@ function copyFields(source: TiktokCard, selected: Set<FieldKey>): TiktokCard {
     card.mode = src.mode;
     card.bid = src.bid;
   }
+  if (selected.has("source")) card.conversionSource = src.conversionSource === "new" ? "new" : "default";
   if (selected.has("landing")) card.landingUrl = src.landingUrl;
   if (selected.has("name")) card.suffix = src.suffix;
   if (selected.has("mosh")) card.mosh = src.mosh;

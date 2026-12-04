@@ -7,6 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  TIKTOK_CONVERSION_SOURCES,
   TIKTOK_CTAS,
   TIKTOK_FIXED_AGE,
   TIKTOK_FIXED_GENDER,
@@ -55,6 +56,26 @@ test("a classic card sends its Ad Text WHOLE and its first CTA — no Smart+ lef
   const w = built(DRAFT);
   assert.ok(!("refusal" in w), "refusal" in w ? w.refusal : "");
   assert.equal(w.wire.campaign_kind, undefined);
+});
+
+// LION's own launcher has a "Conversion source" pick (owner ask 04.12: «нужно нам тоже добавить
+// такой выбор в наши лаунчеры по тиктоку»): Default / New. New rides as conversion_source: "new".
+test("the card's Conversion source: Default (and a card without the pick) sends nothing; New sends conversion_source: \"new\"", () => {
+  const plain = tiktokDraftShot(DRAFT);
+  assert.equal(plain.conversionSource, undefined);
+  assert.deepEqual(tiktokDraftShot({ ...DRAFT, conversionSource: "default" }), plain);
+  const shot = tiktokDraftShot({ ...DRAFT, conversionSource: "new" });
+  assert.equal(shot.conversionSource, "new");
+  const w = built({ ...DRAFT, conversionSource: "new" });
+  assert.ok(!("refusal" in w), "refusal" in w ? w.refusal : "");
+  assert.equal(w.wire.conversion_source, "new");
+  const d = built({ ...DRAFT, conversionSource: "default" });
+  assert.ok(!("refusal" in d));
+  assert.ok(!("conversion_source" in d.wire));
+  // The vocabulary is the partner's: exactly these two, Default first (what a new card starts on).
+  assert.deepEqual(TIKTOK_CONVERSION_SOURCES.map((o) => o.value), ["default", "new"]);
+  // Anything else is refused by the shared validator before it can reach the partner.
+  assert.match((built({ ...DRAFT, conversionSource: "old" }) as { refusal: string }).refusal, /Unknown conversion source/);
 });
 
 test("Smart+: the Ad Text splits on `|` (first = main), the CTAs ride in pick order, CBO sets the budget level", () => {

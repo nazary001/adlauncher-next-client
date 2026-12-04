@@ -32,6 +32,7 @@ import { COUNTRIES, type RichOption } from "@/lib/catalog";
 import { limitMoney, limitMoneyCents, type FileItem } from "@/lib/types";
 import {
   TIKTOK_AD_TEXTS_MAX,
+  TIKTOK_CONVERSION_SOURCES,
   TIKTOK_BID_MAX,
   TIKTOK_BUDGET_MAX,
   TIKTOK_CTAS,
@@ -49,12 +50,14 @@ import {
   tiktokDraftShot,
   tiktokLandingBase,
   tiktokLandingSegments,
+  tiktokLaunchTags,
   tiktokLaunchWire,
   tiktokModeKind,
   tiktokNameHeadPreview,
   tiktokNamePreview,
   tiktokNameSuffix,
   todaySaoPauloDotDDMM,
+  type TiktokConversionSource,
   type TiktokLaunchShotIn,
   type TiktokLocaleConfig,
 } from "@/lib/tiktok-launch";
@@ -83,6 +86,8 @@ export type TiktokCard = {
   suffix: string;
   mosh: boolean;
   smartPlus: boolean;
+  /** LION's "Conversion source" pick: "new" = px_src=1 on the link + the locked NEW-PX-SRC name tag. */
+  conversionSource: TiktokConversionSource;
   // creative
   /** One text; under Smart+ up to five separated by `|` (the first is the main one). */
   adText: string;
@@ -127,6 +132,7 @@ export function freshTiktokCard(id?: string): TiktokCard {
     suffix: "",
     mosh: false,
     smartPlus: false,
+    conversionSource: "default",
     adText: "",
     ctas: ["LEARN_MORE"],
     identityName: "",
@@ -183,6 +189,7 @@ export function buildTiktokShot(card: TiktokCard, ctx: { currency?: string; adve
     mosh: card.mosh,
     smartPlus: card.smartPlus,
     cbo: card.cbo,
+    conversionSource: card.conversionSource,
     currency: ctx.currency,
     label: `TikTok launch · ${ctx.advertiserName || "advertiser"}`,
   });
@@ -218,6 +225,9 @@ export function tiktokCardSignature(card: TiktokCard): string {
     s: card.suffix,
     mo: card.mosh,
     sp: card.smartPlus,
+    // Only a pick that changes the wire joins the signature — a default card signs as it always did
+    // (a wave remembered before this pick existed still matches its card).
+    ...(card.conversionSource === "new" ? { cs: "new" } : {}),
     t: card.adText,
     cta: card.ctas,
     idn: card.identityName,
@@ -426,7 +436,10 @@ export function TiktokLaunchCard({
 
   // ---- names and links -------------------------------------------------------------------------
   const landingBase = tiktokLandingBase(card.landingUrl);
-  const landingSegments = tiktokLandingSegments(card.landingUrl, { acr, pixel: effPixel || undefined });
+  // A card born in a tab opened before the pick existed carries none — that is the default source.
+  const conversionSource: TiktokConversionSource = card.conversionSource === "new" ? "new" : "default";
+  const sourceDef = TIKTOK_CONVERSION_SOURCES.find((o) => o.value === conversionSource);
+  const landingSegments = tiktokLandingSegments(card.landingUrl, { acr, pixel: effPixel || undefined, conversionSource });
   const [landingCopied, setLandingCopied] = useState(false);
   const copyLanding = () => {
     if (!landingBase) return;
@@ -437,7 +450,13 @@ export function TiktokLaunchCard({
   };
   const headPreview = tiktokNameHeadPreview({ acr, countries: card.countries, language: card.language, landing: card.landingUrl });
   const bareSuffix = tiktokNameSuffix({ user: user?.username ?? "", ddmm: todaySaoPauloDotDDMM(), tail: card.suffix });
-  const fullNamePreview = tiktokNamePreview({ head: headPreview, suffix: bareSuffix, kind: "launch", smartPlus: card.smartPlus ? (card.cbo ? "campaign" : "adgroup") : "" });
+  const fullNamePreview = tiktokNamePreview({
+    head: headPreview,
+    suffix: bareSuffix,
+    kind: "launch",
+    smartPlus: card.smartPlus ? (card.cbo ? "campaign" : "adgroup") : "",
+    tags: tiktokLaunchTags(conversionSource),
+  });
   const ownSuffix = tiktokNameSuffix({ user: user?.username ?? "", ddmm: todaySaoPauloDotDDMM(), tail: "" });
 
   const changeMode = (val: string) => patch({ mode: val, bid: tiktokModeKind(val) === kind ? card.bid : "" });
@@ -501,6 +520,7 @@ export function TiktokLaunchCard({
     budget: `ttbudget-${card.id}`,
     mode: `ttmode-${card.id}`,
     bid: `ttbid-${card.id}`,
+    source: `ttsource-${card.id}`,
     landing: `ttlanding-${card.id}`,
     adText: `ttadtext-${card.id}`,
     ctas: `ttctas-${card.id}`,
@@ -760,6 +780,37 @@ export function TiktokLaunchCard({
                 </Field>
               )}
             </div>
+
+            <div className={dim} inert={fieldsLocked || undefined}>
+              <Field
+                label="Conversion source"
+                tip={"LION's own launcher pick (conversion_source). Default: the link and the name are built as before. New: LION adds px_src=1 to the link and a locked NEW-PX-SRC tag to the campaign name — HS's reports read that tag. A clone keeps its source's pick unless you change it on the Clone board."}
+              >
+                <div id={ids.source} role="radiogroup" aria-label="Conversion source" className="grid grid-cols-2 gap-1.5 sm:max-w-[352px]">
+                  {TIKTOK_CONVERSION_SOURCES.map((o) => {
+                    const on = conversionSource === o.value;
+                    return (
+                      <button
+                        key={o.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={on}
+                        aria-label={`Conversion source: ${o.label}`}
+                        onClick={() => patch({ conversionSource: o.value })}
+                        className={
+                          "flex min-w-0 flex-col items-start rounded-lg border px-2.5 py-1.5 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 " +
+                          (on ? "border-accent/55 bg-accent/[0.12]" : "border-line bg-surface2/60 hover:border-line2")
+                        }
+                      >
+                        <span className={"text-[12.5px] font-semibold " + (on ? "text-ink" : "text-dim")}>{o.label}</span>
+                        <span className="w-full truncate font-mono text-[9.5px] text-faint">{o.value}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {sourceDef ? <p className="text-[11px] leading-snug text-faint">{sourceDef.hint}</p> : null}
+              </Field>
+            </div>
           </Section>
 
           {/* ================= LANDING & NAME ================= */}
@@ -790,7 +841,7 @@ export function TiktokLaunchCard({
                 <div className="flex items-start gap-2 rounded-lg border border-line bg-black/20 px-3 py-2">
                   <p className="max-h-[4.6rem] min-w-0 flex-1 select-all overflow-y-auto break-all font-mono text-[10.5px] leading-relaxed">
                     {landingSegments.map((seg, i) => (
-                      <span key={i} className={seg.role === "slug" ? "text-ink" : seg.role === "pixel" ? "text-accent2" : "text-faint"}>
+                      <span key={i} className={seg.role === "slug" ? "text-ink" : seg.role === "pixel" ? "text-accent2" : seg.role === "source" ? "font-semibold text-[#9db8ff]" : "text-faint"}>
                         {seg.text}
                       </span>
                     ))}
@@ -815,7 +866,7 @@ export function TiktokLaunchCard({
 
             <Field
               label="Campaign name"
-              tip={`LION builds the locked part: HASH (a random hash) · (${(acr || TEAM.label).toUpperCase()}) the user acronym · [cluster|countries|language] · (the landing's slug). Everything after the | is yours. Smart+ adds a locked “Smart+” / “Smart+ CBO” tag.`}
+              tip={`LION builds the locked part: HASH (a random hash) · (${(acr || TEAM.label).toUpperCase()}) the user acronym · [cluster|countries|language] · (the landing's slug). Everything after the | is yours. LION also writes locked tags before your part: “Smart+” / “Smart+ CBO”, the event (“ViewContent”) and, for the New conversion source, “NEW-PX-SRC”.`}
             >
               {/* ONE control: the part LION writes (locked) and the part the buyer types, side by side
                   on a wide card and stacked on a narrow one. The full name is printed in the header. */}

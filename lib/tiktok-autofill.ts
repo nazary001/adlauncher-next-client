@@ -19,6 +19,7 @@ import {
   tiktokBudgetWire,
   tiktokLandingBase,
   tiktokModeKind,
+  type TiktokConversionSource,
 } from "./tiktok-launch.ts";
 
 /** The slice of a launcher card the autofill reads and writes (components/tiktok-launch-card
@@ -35,6 +36,7 @@ export type TiktokAutofillCard = {
   suffix: string;
   mosh: boolean;
   smartPlus: boolean;
+  conversionSource: TiktokConversionSource;
   adText: string;
   ctas: string[];
   identityName: string;
@@ -61,6 +63,8 @@ export type TiktokAutofillPatch = {
   budget?: string;
   /** The mode and the value it takes ("" under a mode that takes none). */
   bidding?: { mode: string; bid: string };
+  /** LION's "Conversion source" pick for every card. */
+  conversionSource?: TiktokConversionSource;
   /** `pixel` "" = each card resolves its own (a card already on this advertiser keeps its pick). */
   advertiser?: { advertiser: string; pixel: string };
   adText?: string;
@@ -76,7 +80,7 @@ export type TiktokAutofillPatch = {
 };
 
 /** The form's fields, in the order the form (and the banner note) shows them. */
-export const TIKTOK_AUTOFILL_KEYS = ["countries", "language", "landing", "tag", "budget", "bidding", "advertiser", "adText", "cta", "identity", "videos", "smartPlus", "mosh"] as const;
+export const TIKTOK_AUTOFILL_KEYS = ["countries", "language", "landing", "tag", "budget", "bidding", "conversionSource", "advertiser", "adText", "cta", "identity", "videos", "smartPlus", "mosh"] as const;
 export type TiktokAutofillKey = (typeof TIKTOK_AUTOFILL_KEYS)[number];
 
 /** Every value of the form — seeded from one card ("Start from"), edited by the buyer. */
@@ -91,6 +95,7 @@ export type TiktokAutofillDraft = {
   mosh: boolean;
   smartPlus: boolean;
   cbo: boolean;
+  conversionSource: TiktokConversionSource;
   adText: string;
   ctas: string[];
   identityName: string;
@@ -115,6 +120,7 @@ const CARD_FIELDS: readonly CardField[] = [
   "suffix",
   "mosh",
   "smartPlus",
+  "conversionSource",
   "adText",
   "ctas",
   "identityName",
@@ -151,6 +157,8 @@ export function tiktokAutofillDraft(card: TiktokAutofillCard | undefined): Tikto
     mosh: card?.mosh ?? false,
     smartPlus: card?.smartPlus ?? false,
     cbo: card?.cbo ?? false,
+    // A card born before the pick existed carries none — that is the default source.
+    conversionSource: card?.conversionSource === "new" ? "new" : "default",
     adText: card?.adText ?? "",
     ctas: [...(card?.ctas ?? [])],
     identityName: card?.identityName ?? "",
@@ -172,6 +180,7 @@ export function tiktokAutofillPatch(d: TiktokAutofillDraft, ticked: ReadonlySet<
   if (ticked.has("tag")) p.suffix = d.suffix;
   if (ticked.has("budget")) p.budget = d.budget;
   if (ticked.has("bidding")) p.bidding = { mode: d.mode, bid: takesValue(d.mode) ? d.bid.trim() : "" };
+  if (ticked.has("conversionSource")) p.conversionSource = d.conversionSource;
   if (ticked.has("advertiser")) p.advertiser = { advertiser: d.advertiser, pixel: d.pixel };
   if (ticked.has("adText")) p.adText = d.adText;
   if (ticked.has("cta")) p.ctas = d.ctas.filter(Boolean);
@@ -209,6 +218,8 @@ export function tiktokAutofillCard<T extends TiktokAutofillCard>(card: T, patch:
       next.pixel = patch.advertiser.pixel;
     }
   }
+  // "default" on a card that never had the pick is no change: both are the default source.
+  if (patch.conversionSource !== undefined && (card.conversionSource === "new") !== (patch.conversionSource === "new")) next.conversionSource = patch.conversionSource;
   if (patch.adText !== undefined) next.adText = patch.adText;
   if (patch.mosh !== undefined) next.mosh = patch.mosh;
   if (patch.smartPlus) {
@@ -274,6 +285,7 @@ function touchedFields(p: TiktokAutofillPatch): CardField[] {
   if (p.suffix !== undefined) f.add("suffix");
   if (p.budget !== undefined) f.add("budget");
   if (p.bidding) for (const k of ["mode", "bid"] as const) f.add(k);
+  if (p.conversionSource !== undefined) f.add("conversionSource");
   if (p.advertiser) for (const k of ["advertiser", "pixel"] as const) f.add(k);
   if (p.adText !== undefined) f.add("adText");
   if (p.ctas) f.add("ctas");
@@ -328,6 +340,7 @@ export function tiktokAutofillNote(p: TiktokAutofillPatch): string {
   if (p.suffix !== undefined) parts.push("name tag");
   if (p.budget !== undefined) parts.push("budget");
   if (p.bidding) parts.push(takesValue(p.bidding.mode) ? "mode + bid" : "mode");
+  if (p.conversionSource !== undefined) parts.push("conversion source");
   if (p.advertiser) parts.push("advertiser");
   if (p.adText !== undefined) parts.push("ad text");
   if (p.ctas) parts.push("CTA");

@@ -68,14 +68,23 @@ export type TiktokNameParts = {
   sourceId: string;
   /** "campaign" = Smart+ CBO, "adgroup" = Smart+ with ad-group budgets, "" = classic. */
   smartPlus: "" | "adgroup" | "campaign";
+  /** LION's other locked tags, in its order: `Catalog`, the event (`ViewContent` / `Search` — a
+   *  Purchase campaign has none), `N ADG`, the conversion-source marker. */
+  tags: string[];
+  /** The name carries the new conversion source's marker (`NEW-PX-SRC` / `NEW-ROAS-SRC`). */
+  newSource: boolean;
 };
 
+/** One locked segment LION writes between the head and the buyer's suffix (live names 04.12). */
+const LOCKED_TAG = /^(Smart\+ CBO|Smart\+|Catalog|ViewContent|Search|\d{1,2} ADG|NEW-PX-SRC|NEW-ROAS-SRC)(?: \| |$)/;
+
 /**
- * LION's TikTok name (live 17–18.09):
- *   {HS-xxxx} (GLO-01) [<cl>|<GEO,GEO>|<LANG|ALL>] (<landing path>)[ (CLONE_FROM=<id>)][ | Smart+[ CBO]] | <suffix>
- * The head ends at the first " | "; a locked `Smart+` / `Smart+ CBO` segment may sit between the
- * head and the buyer's suffix. The FIRST bracket group is LION's (a buyer's suffix may start with
- * its own "[EN]"). A name of any other shape parses to empty parts.
+ * LION's TikTok name (live 17–18.09; the tags after Smart+ since November):
+ *   {HS-xxxx} (GLO-01) [<cl>|<GEO,GEO>|<LANG|ALL>] (<landing path>)[ (CLONE_FROM=<id>)]
+ *     [ | Smart+[ CBO]][ | Catalog][ | ViewContent|Search][ | <N> ADG][ | NEW-PX-SRC] | <suffix>
+ * The head ends at the first " | "; LION's locked segments sit between the head and the buyer's
+ * suffix and are never part of it. The FIRST bracket group is LION's (a buyer's suffix may start
+ * with its own "[EN]"). A name of any other shape parses to empty parts.
  */
 export function parseTiktokName(name: string): TiktokNameParts {
   const s = String(name ?? "");
@@ -83,10 +92,11 @@ export function parseTiktokName(name: string): TiktokNameParts {
   const head = (cut < 0 ? s : s.slice(0, cut)).trim();
   let rest = cut < 0 ? "" : s.slice(cut + 3).trim();
   let smartPlus: TiktokNameParts["smartPlus"] = "";
-  const smart = /^Smart\+( CBO)?(?: \| |$)/.exec(rest);
-  if (smart) {
-    smartPlus = smart[1] ? "campaign" : "adgroup";
-    rest = rest.slice(smart[0].length).trim();
+  const tags: string[] = [];
+  for (let m = LOCKED_TAG.exec(rest); m; m = LOCKED_TAG.exec(rest)) {
+    if (m[1].startsWith("Smart+")) smartPlus = m[1] === "Smart+ CBO" ? "campaign" : "adgroup";
+    else tags.push(m[1]);
+    rest = rest.slice(m[0].length).trim();
   }
   const bracket = /\[([^|\]]*)\|([^|\]]*)\|([^|\]]*)\]/.exec(head);
   const landing = bracket ? /\]\s*\(([^()]*\/[^()]*)\)/.exec(head) : null;
@@ -106,6 +116,8 @@ export function parseTiktokName(name: string): TiktokNameParts {
     sourceKind: source ? (source[1] === "CLONE" ? "clone" : "juro") : "",
     sourceId: source ? source[2] : "",
     smartPlus,
+    tags,
+    newSource: tags.some((t) => t === "NEW-PX-SRC" || t === "NEW-ROAS-SRC"),
   };
 }
 
