@@ -383,7 +383,8 @@ export async function handleTiktokWave(req: Request, kind: "clone" | "juro"): Pr
       const picked = s(x.pixel) || (wavePixel && cfg.pixels.some((p) => p.pixelCode === wavePixel) ? wavePixel : "");
       const px = tiktokResolvePixel(cfg.pixels, picked, target.name);
       if ("refusal" in px) return bad(`${at}: ${px.refusal}`, 400, { availablePixels: cfg.pixels.map((p) => p.pixelCode) });
-      const built = tiktokCloneWire(x, { advertiserId, pixelCode: px.pixelCode, supportedModes: px.supportedModes, nameSuffix });
+      // LION's own name of the source (when it has one) decides the event check, not the board's copy.
+      const built = tiktokCloneWire({ ...x, sourceName }, { advertiserId, pixelCode: px.pixelCode, supportedModes: px.supportedModes, nameSuffix });
       if ("refusal" in built) return bad(`${at}: ${built.refusal}`);
       wire = built.wire;
       label = built.label;

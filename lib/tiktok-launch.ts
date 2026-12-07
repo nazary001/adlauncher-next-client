@@ -7,6 +7,8 @@
 // partner task); the routes/boards own the I/O around them.
 
 import { dropOwnName } from "./own-name.ts";
+// lib/tiktok-source is import-free and pure too — only LION's name grammar is taken from it.
+import { parseTiktokName } from "./tiktok-source.ts";
 // lib/team is import-free and pure too — only the build's own acronym is taken from it (a preview
 // made before the key's acronym is known must not print another team's).
 import { TEAM } from "./team.ts";
@@ -731,6 +733,14 @@ export type TiktokJuroWire = { source_campaign_id: string; budget: string; conve
 
 const budgetRefusal = `Budget must be between ${TIKTOK_BUDGET_MIN} and ${TIKTOK_BUDGET_MAX} USD a day (TikTok refuses less than $${TIKTOK_BUDGET_MIN})`;
 
+/** The pixel event a campaign optimises for, as LION's locked name tag says it: `ViewContent` /
+ *  `Search`; "" = Purchase (a Purchase campaign carries no event tag; a source launched before
+ *  events existed clones as Purchase) or a name we can't read. */
+export function tiktokSourceEvent(sourceName: string | undefined): "" | "ViewContent" | "Search" {
+  const tag = parseTiktokName(String(sourceName ?? "")).tags.find((t) => t === "ViewContent" || t === "Search");
+  return tag === "ViewContent" || tag === "Search" ? tag : "";
+}
+
 /** POST /clone/launch/ body. The pixel is the TARGET advertiser's (it varies between advertisers). */
 export function tiktokCloneWire(
   shot: TiktokCloneShotIn,
@@ -743,6 +753,13 @@ export function tiktokCloneWire(
   if (!budget) return { refusal: budgetRefusal };
   const plan = tiktokBidPlan({ kind: "clone", mode: String(shot.mode ?? ""), typedBid: String(shot.bid ?? ""), budget, supportedModes: r.supportedModes });
   if ("refusal" in plan) return { refusal: plan.refusal };
+  // LION runs value optimisation on Purchase only (its validator, probed 07.12.2026: "value
+  // optimization requires SHOPPING (Purchase)"), and a clone keeps its source's event — this
+  // console sends no optimization_event. Refused here with the reason, not as the partner's 400 later.
+  if (plan.wireMode?.startsWith("VO_")) {
+    const event = tiktokSourceEvent(shot.sourceName);
+    if (event) return { refusal: `${tiktokModeLabel(plan.wireMode)} needs a Purchase source — this one optimises for ${event}, and LION runs value optimisation on Purchase only` };
+  }
   if (!String(r.pixelCode ?? "").trim()) return { refusal: "Pick a pixel of the target advertiser — a clone needs one" };
   const source = tiktokConversionSourceWire(shot.conversionSource, "clone");
   if ("refusal" in source) return { refusal: source.refusal };

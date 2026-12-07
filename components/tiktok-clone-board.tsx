@@ -27,7 +27,6 @@ import {
   tiktokConversionSourceLabel,
   tiktokCopyTags,
   tiktokJuroWire,
-  tiktokModeKind,
   tiktokNamePreview,
   tiktokNameSuffix,
   tiktokResolvePixel,
@@ -40,7 +39,16 @@ import {
 } from "@/lib/tiktok-launch";
 import { parseTiktokName } from "@/lib/tiktok-source";
 import { TEAM } from "@/lib/team";
-import { CopyIcon, EyeIcon, LockIcon, MinusIcon, PlusIcon, RetryIcon, TrashIcon, XIcon } from "./icons";
+import { CopyIcon, EyeIcon, LockIcon, MinusIcon, PlusIcon, RetryIcon, SparklesIcon, TrashIcon, UndoIcon, XIcon } from "./icons";
+import { TiktokCloneAutofillModal } from "./tiktok-clone-autofill-modal";
+import {
+  type TiktokCloneAutofillPatch,
+  tiktokAutofillNote,
+  tiktokAutofillRows,
+  tiktokAutofillTakes,
+  tiktokUndoAutofill,
+  tiktokValueKind,
+} from "@/lib/tiktok-clone-autofill";
 import type { RichOption } from "@/lib/catalog";
 import type { PartnerId } from "@/lib/partners";
 import type { SessionUser } from "./user-menu";
@@ -109,10 +117,7 @@ type Row = {
 /** What the row's value field holds for a picked mode: dollars under "Same as source" (the partner
  *  never inherits a bid, so a typed one rides as the bid) and Bid cap, a multiplier under Min ROAS,
  *  nothing under the value-less modes. */
-const valueKindOf = (bidMode: string): TiktokBidKind => {
-  const k = bidMode ? tiktokModeKind(bidMode) : "bid";
-  return k === "unknown" ? "bid" : k;
-};
+const valueKindOf = tiktokValueKind;
 
 /**
  * Machine prefill of a row's budget/bid from its LION facts. Every TikTok account bills in USD and
@@ -231,6 +236,10 @@ export function TiktokCloneBoard({
   const waveRef = useRef<{ sig: string; id: string } | null>(null);
   // Source ids whose /sources read is claimed (in flight, answered or failed) — see the effect below.
   const fetchedRef = useRef(new Set<string>());
+  // "Autofill all rows" (owner ask 07.12): one form → its ticked fields on every row of the wave; the
+  // banner over the table keeps ONE Undo of the last autofill (lib/tiktok-clone-autofill).
+  const [autofillOpen, setAutofillOpen] = useState(false);
+  const [autofillDone, setAutofillDone] = useState<{ before: Row[]; note: string; changed: number; skipped: number } | null>(null);
 
   const [rows, setRows] = useState<Row[]>(() =>
     initialIds
@@ -260,6 +269,7 @@ export function TiktokCloneBoard({
 
   const changeMode = (m: BoardMode) => {
     setMode(m);
+    setAutofillDone(null); // an Undo made in the other mode would put back that mode's values
     setPreviewed(false);
     setFireNote(null);
     reopenQueued();
@@ -380,8 +390,29 @@ export function TiktokCloneBoard({
   const clearAll = () => {
     fetchedRef.current.clear();
     setRows([]);
+    setAutofillDone(null);
     setPreviewed(false);
     setFireNote(null);
+  };
+
+  // ---- autofill (owner ask 07.12) ----------------------------------------------------------------
+  /** Rows an autofill reaches right now: sources LION has not disowned, not mid-submit. */
+  const autofillRowsN = rows.filter(tiktokAutofillTakes).length;
+  const applyAutofill = (patch: TiktokCloneAutofillPatch) => {
+    const res = tiktokAutofillRows(rows, patch, { mode, prefill: derivePrefill });
+    setRows(res.rows);
+    setAutofillDone({ before: rows, note: tiktokAutofillNote(patch, mode), changed: res.changed, skipped: res.skipped });
+    setAutofillOpen(false);
+    setPreviewed(false); // the wave changed — re-preview before firing
+    setFireNote(null);
+  };
+  const undoLastAutofill = () => {
+    if (!autofillDone) return;
+    const { before } = autofillDone;
+    // A restored machine budget / bid takes the LION facts that arrived since (derivePrefill).
+    setRows((rs) => tiktokUndoAutofill(rs, before, derivePrefill));
+    setAutofillDone(null);
+    setPreviewed(false);
   };
 
   const retrySource = (r: Row) => {
@@ -1107,7 +1138,54 @@ export function TiktokCloneBoard({
                   {lowBudgetCount} below ${TIKTOK_BUDGET_MIN}/day — won&apos;t fire (amber Budget field)
                 </span>
               ) : null}
+              {/* Autofill (owner ask 07.12): one form sets mode + bid / ROAS · budget · copies on every
+                  row at once — the bulk counterpart of the per-row fields (the HS clone board's twin). */}
+              <button
+                type="button"
+                onClick={() => setAutofillOpen(true)}
+                disabled={firing || autofillRowsN === 0}
+                title={
+                  autofillRowsN === 0
+                    ? "Add source campaigns first — the autofill sets mode + bid / ROAS · budget · copies on every row at once"
+                    : "Set mode + bid / ROAS · budget · copies on every row at once"
+                }
+                className="ml-auto flex h-8 items-center gap-1.5 rounded-md border border-accent/40 bg-accent/10 px-2.5 text-[11.5px] font-semibold text-[#9db8ff] transition-colors hover:border-accent/60 hover:bg-accent/20 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+              >
+                <SparklesIcon className="h-3.5 w-3.5" />
+                Autofill{autofillRowsN > 0 ? ` ${autofillRowsN} row${autofillRowsN === 1 ? "" : "s"}` : ""}
+              </button>
             </div>
+            {autofillDone ? (
+              <div
+                role="status"
+                className="animate-pop-in flex flex-wrap items-center gap-2 rounded-lg border border-accent/30 bg-accent/10 px-3 py-2 text-[11.5px] leading-snug text-[#9db8ff]"
+              >
+                <SparklesIcon className="h-3.5 w-3.5 shrink-0" />
+                <span className="min-w-0 flex-1">
+                  {autofillDone.changed > 0
+                    ? `Autofill set ${autofillDone.note} on ${autofillDone.changed} row${autofillDone.changed === 1 ? "" : "s"}`
+                    : "Autofill changed nothing — every row already had these values"}
+                  {autofillDone.skipped > 0 ? ` · ${autofillDone.skipped} skipped (not a source LION knows, or in flight)` : ""}.
+                </span>
+                <button
+                  type="button"
+                  onClick={undoLastAutofill}
+                  disabled={firing || autofillDone.changed === 0}
+                  className="inline-flex h-6 items-center gap-1 rounded-md border border-accent/40 bg-surface px-2 text-[11px] font-semibold text-[#9db8ff] transition-colors hover:bg-accent/20 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                >
+                  <UndoIcon className="h-3 w-3" />
+                  Undo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAutofillDone(null)}
+                  aria-label="Dismiss"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-faint transition-colors hover:bg-raise hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                >
+                  <XIcon className="h-3 w-3" />
+                </button>
+              </div>
+            ) : null}
 
             {rows.length === 0 ? (
               <div className="animate-pop-in flex flex-col gap-3 rounded-2xl border border-dashed border-line bg-surface p-6 text-[12px] leading-relaxed text-dim">
@@ -1768,6 +1846,26 @@ export function TiktokCloneBoard({
           </section>
         </div>
       </main>
+      {autofillOpen ? (
+        <TiktokCloneAutofillModal
+          rows={rows.map((r) => ({
+            id: r.id,
+            label: r.info?.name || `campaign ${r.campaignId.trim() || "—"}`,
+            takes: tiktokAutofillTakes(r),
+            bidMode: mode === "clone" ? r.bidMode : "",
+            bid: r.bid,
+            budget: r.budget,
+            copies: r.copies,
+            geo: r.info?.geo ?? "",
+            language: r.info?.language ?? "",
+          }))}
+          mode={mode}
+          maxCopies={MAX_COPIES}
+          defaultCopies={copiesN}
+          onClose={() => setAutofillOpen(false)}
+          onApply={applyAutofill}
+        />
+      ) : null}
     </>
   );
 }

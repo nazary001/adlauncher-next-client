@@ -29,6 +29,7 @@ import {
   tiktokNameSuffix,
   tiktokResolvePixel,
   tiktokShotTaskId,
+  tiktokSourceEvent,
   tiktokTaskOutcome,
   tiktokTaskStage,
   todaySaoPauloDotDDMM,
@@ -426,6 +427,25 @@ test("clone wire: no pick keeps the source's conversion source (no field); Defau
   assert.ok(!("refusal" in dflt));
   assert.equal(dflt.wire.conversion_source, "default");
   assert.match(refusalOf(tiktokCloneWire({ ...CSHOT, conversionSource: "same" }, R)), /Unknown conversion source/);
+});
+
+test("clone wire: value optimisation needs a Purchase source — a ViewContent / Search source is refused before the partner's 400", () => {
+  // LION's validator (probed 07.12.2026): "value optimization requires SHOPPING (Purchase)"; a clone
+  // keeps its source's event, and the event is the source's locked name tag (Purchase has none).
+  const R = { advertiserId: "7000000000000000001", pixelCode: "PX", nameSuffix: "s" };
+  const vc = "{HS-ab12} (GLO-01) [7|US|EN] (ht/x/en/) | ViewContent | 04.12 - Katya - GC-Launcher";
+  const search = "{HS-ab12} (GLO-01) [7|US|EN] (ht/x/en/) | Smart+ | Search | 2 ADG | 04.12 - Katya";
+  const purchase = "{HS-ab12} (GLO-01) [7|US|EN] (ht/x/en/) (CLONE_FROM=1900000000000009) | 04.12 - Katya";
+  assert.match(refusalOf(tiktokCloneWire({ ...CSHOT, mode: "VO_MIN_ROAS", bid: "1,2", sourceName: vc }, R)), /Min ROAS needs a Purchase source — this one optimises for ViewContent/);
+  assert.match(refusalOf(tiktokCloneWire({ ...CSHOT, mode: "VO_HIGHEST_VALUE", bid: "", sourceName: search }, R)), /Highest value needs a Purchase source — this one optimises for Search/);
+  assert.ok(!("refusal" in tiktokCloneWire({ ...CSHOT, mode: "VO_MIN_ROAS", bid: "1,2", sourceName: purchase }, R)));
+  // Unknown source (facts not read yet) → the partner decides; a bid mode on a ViewContent source is fine.
+  assert.ok(!("refusal" in tiktokCloneWire({ ...CSHOT, mode: "VO_MIN_ROAS", bid: "1,2" }, R)));
+  assert.ok(!("refusal" in tiktokCloneWire({ ...CSHOT, mode: "NORMAL_WITH_BID", bid: "0,3", sourceName: vc }, R)));
+  assert.equal(tiktokSourceEvent(vc), "ViewContent");
+  assert.equal(tiktokSourceEvent(search), "Search");
+  assert.equal(tiktokSourceEvent(purchase), "");
+  assert.equal(tiktokSourceEvent("free text | ViewContent ad"), "");
 });
 
 test("JURO wire: no advertiser, no pixel, no mode", () => {
