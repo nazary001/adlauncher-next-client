@@ -16,6 +16,7 @@ import { AcctLimitedError, acctKey, claimAcctSlot, releaseAcctSlot } from "@/lib
 import { LionError, type LionJuroSource, lionJurar, lionJuroSources } from "@/lib/lion";
 import type { GeoOverride } from "@/lib/targeting-override";
 import type { ShotBinds } from "@/lib/hs-shot-binds";
+import { type HsConvPick, clonePickProblem } from "@/lib/hs-conversion-source";
 
 /** One validated JURO shot as the route resolved it (JSON — stored in the job; the profile's page
  *  catalog and locale names ride as plain arrays / records). */
@@ -26,6 +27,9 @@ export type HsJuroShot = {
   bid: number | null;
   /** Per-row strategy switch ("" = the source's) — LION's /jurar/ takes bid_strategy natively. */
   bidStrategyOverride: string;
+  /** Per-row conversion source ("" / absent = the publication's own — a job queued before the
+   *  pick existed has none): rides to LION as `conversion_source` only when picked. */
+  conversionSource?: HsConvPick;
   bidLabel: string;
   suffix: string;
   /** The board's exact name for the post-birth Graph rename ("" = keep LION's own). */
@@ -154,6 +158,10 @@ export async function runHsJuroShot(s: HsJuroShot, deps: HsJuroShotDeps): Promis
   // cannot show RIGHT NOW may clear: nothing was sent and no slot was claimed, so that copy can be
   // retried, its family with it.
   if (typeof wire === "string") return refuse(wire, { family: true, retryable: src.status === "UNREADABLE" });
+  // The row's conversion-source pick against the source's name as LION reads it NOW (the route
+  // checked the board's copy): a fact of THIS row's pick, so its siblings are left alone.
+  const pickProblem = clonePickProblem(s.conversionSource ?? "", src.name, "juro");
+  if (pickProblem) return refuse(pickProblem);
   // Owner rule 2026-09-07: JURO copies land on the source post's OWN fanka — it must be OK in
   // hs-tools like any picked page (family-scoped: every copy of this source refuses alike).
   const fankaRefusal = await hsPageRefusal("br", wire.pages.map((p) => ({ id: p.pageId })));
@@ -182,6 +190,8 @@ export async function runHsJuroShot(s: HsJuroShot, deps: HsJuroShotDeps): Promis
       ...(wire.bidStrategy ? { bid_strategy: wire.bidStrategy } : {}),
       ...(wire.startingBid != null ? { starting_bid: wire.startingBid } : {}),
       conversion_event: wire.conversionEvent,
+      // The row's pick only — unpicked rows keep the publication's own source.
+      ...(s.conversionSource ? { conversion_source: s.conversionSource } : {}),
     });
     const lionTaskId = (result.task_ids ?? []).map(String).filter(Boolean)[0];
     if (!lionTaskId) {

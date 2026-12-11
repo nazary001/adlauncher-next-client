@@ -29,6 +29,7 @@ import {
   pixelsFor,
 } from "@/lib/catalog";
 import { hsFinalLink, hsLinkSegments, hsNamePrefix, todaySaoPauloDDMM } from "@/lib/hs-launch";
+import { HS_CONVERSION_SOURCES, HS_PX_SRC, hsConversionSourceOf, hsNewSource, hsSourceLock, hsSourceMark, linkHasPxSrc } from "@/lib/hs-conversion-source";
 import { hsReadyLinkOf, hsReadyLinksFor } from "@/lib/hs-ready-links";
 import { TEAM, toolSessionsWhere } from "@/lib/team";
 import { TOOL_MARK, toolEnsureMark } from "@/lib/tool-launch";
@@ -535,8 +536,14 @@ function CampaignCardBase({
   // AV's prefix already carries the locked "<topic> | <GEO> | <lang> | " (pinAvNamePrefix) and VC's the
   // locked "<quiz title> - " (pinVcNamePrefix, 05.11), so their TOOL mark goes right after the partner
   // prefix, exactly where the server puts it (toolEnsureMark).
+  const hsRail = toolRail ? "tool" : hsTokenRail ? "token" : "lion";
+  // Conversion source (the partner's "Old - Default" / "New - Ditus", 11.12): free on HIGH ADX
+  // through LION only — elsewhere the pick shows locked on Old with the reason, exactly what the
+  // name, the link and the server then use (lib/hs-conversion-source).
+  const hsSourceLocked = hsMode ? hsSourceLock(c.redirectType, hsRail) : null;
+  const hsOnNewSource = hsMode && hsNewSource(c, hsRail);
   const displayPrefix = hsMode
-    ? hsNamePrefix(c, hs?.acr ?? "", todaySaoPauloDDMM(), toolRail ? "tool" : hsTokenRail ? "token" : "lion")
+    ? hsNamePrefix(c, hs?.acr ?? "", todaySaoPauloDDMM(), hsRail)
     : (avMode || vcMode) && moToolRail
       ? toolEnsureMark(c.namePrefix)
       : c.namePrefix + (moToolRail ? TOOL_MARK : moSocRail ? MO_SOC_MARK : "");
@@ -602,7 +609,7 @@ function CampaignCardBase({
   // catalog. Either way this string is exactly what launches (and what Copy copies).
   const derivedLink = hsMode
     ? isHttpUrl(c.link)
-      ? hsFinalLink(c.link, c.pixel, hs?.acr ?? "", c)
+      ? hsFinalLink(c.link, c.pixel, hs?.acr ?? "", c, hsRail)
       : ""
     : vcMode
       ? vcLink(c.landing)
@@ -1395,6 +1402,32 @@ function CampaignCardBase({
                       </Field>
                     ) : null}
                   </div>
+                  {/* Conversion source — the partner's own field, right under Redirect type as in
+                      their forms; labels letter for letter. "New - Ditus" puts px_src=1 on the
+                      link and the NEW-…-SRC marker into the fixed name part, both shown live. */}
+                  {hsMode ? (
+                    <Field
+                      label="Conversion source"
+                      error={
+                        !hsOnNewSource && linkHasPxSrc(c.link)
+                          ? `The link carries ${HS_PX_SRC.split("=")[0]} — that is New - Ditus: pick it here, or remove it from the link`
+                          : undefined
+                      }
+                      hint={
+                        hsSourceLocked ??
+                        (hsOnNewSource
+                          ? `${HS_PX_SRC} on the link + ${hsSourceMark(c.bidStrategy)} in the name — as the partner's launcher writes them`
+                          : undefined)
+                      }
+                    >
+                      <Select
+                        value={hsSourceLocked ? "default" : hsConversionSourceOf(c.conversionSource)}
+                        onChange={(e) => patch({ conversionSource: hsConversionSourceOf(e.target.value) })}
+                        options={[...HS_CONVERSION_SOURCES]}
+                        disabled={Boolean(hsSourceLocked)}
+                      />
+                    </Field>
+                  ) : null}
                   {partner.usesGcm ? (
                     <>
                       <Field label="Landing">
@@ -1628,7 +1661,7 @@ function CampaignCardBase({
                         {hsMode && isHttpUrl(c.link) ? (
                           <div className="mt-2 overflow-hidden rounded-lg border border-line bg-surface2/50">
                             <div className="max-h-24 select-all overflow-y-auto break-all px-3 py-2 font-mono text-[11px] leading-relaxed">
-                              {hsLinkSegments(c.link, c.pixel || "…", hs?.acr ?? "", c).map((seg, i) => (
+                              {hsLinkSegments(c.link, c.pixel || "…", hs?.acr ?? "", c, hsRail).map((seg, i) => (
                                 <span key={i} className={LINK_ROLE_CLASS[seg.role]}>
                                   {seg.text}
                                 </span>

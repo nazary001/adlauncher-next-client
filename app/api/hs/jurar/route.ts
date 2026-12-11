@@ -8,6 +8,7 @@ import { ACCT_LIMIT, acctLimitMessage, acctLimitSnapshot } from "@/lib/acct-limi
 import { LionError, lionAccountPixels, lionConfigured, lionProfileData } from "@/lib/lion";
 import { parseGeoOverride } from "@/lib/targeting-override";
 import { lionWireSuffix } from "@/lib/hs-clone-name";
+import { clonePickProblem, hsConvPickOf, stripSourceMarks } from "@/lib/hs-conversion-source";
 import { acctLimitRefusal, bindsKey, demandByAccount, distinctBy, resolveShotBinds } from "@/lib/hs-shot-binds";
 import type { HsJuroShot } from "@/lib/hs-jurar-shot";
 import { LION_FOLLOW_MAX_MS } from "@/lib/launch-queue-types";
@@ -96,6 +97,9 @@ export async function POST(req: Request): Promise<NextResponse> {
        *  ROAS ↔ cap ↔ lowest all reachable (/jurar/ builds a fresh campaign). "" = the source's.
        *  A switched cap/ROAS row must carry a typed `bid` (nothing inherits across strategies). */
       bidStrategyOverride?: string;
+      /** Per-row conversion source (partner field, 11.12): "new" / "default"; "" or absent = the
+       *  publication's own — the field then stays off the wire (lib/hs-conversion-source). */
+      conversionSource?: string;
       /** Display-only bid/ROAS tag (bidTag) for the monitor card — forwarded verbatim to the row. */
       bidLabel?: string;
       /** Buyer tail — LION builds the JURO name itself and appends this as name_suffix. */
@@ -151,6 +155,11 @@ export async function POST(req: Request): Promise<NextResponse> {
     if (strategyOverride && !juroLionStrategyAccepted(strategyOverride)) {
       return bad("bid_strategy_invalid — LION jurar takes lowest cost / bid cap / min ROAS only");
     }
+    // Conversion source: a pick LION would refuse is named here, before anything is queued (the
+    // shot checks it again against the source's name as LION reads it at fire time).
+    const conversionSource = hsConvPickOf(raw?.conversionSource);
+    const pickProblem = clonePickProblem(conversionSource, String(raw?.label ?? ""), "juro");
+    if (pickProblem) return bad(`conversion_source_invalid — ${pickProblem} (#${campaignId})`);
     // The shot's own destination over the wave defaults (per-row binds, 09-08; no page on JURO).
     const shotBinds = resolveShotBinds(raw, waveBinds, false);
     if ("error" in shotBinds) return bad(shotBinds.error);
@@ -160,9 +169,11 @@ export async function POST(req: Request): Promise<NextResponse> {
       budgetRaw: String(raw?.budget ?? ""),
       bid,
       bidStrategyOverride: strategyOverride,
+      conversionSource,
       bidLabel: String(raw?.bidLabel ?? "").trim().slice(0, 40),
       // LION builds the JURO name with its own family in front — the buyer's login ends the suffix.
-      suffix: lionWireSuffix(String(raw?.suffix ?? ""), session.username),
+      // The NEW-…-SRC marker never rides in it: LION writes the marker itself, after the countries.
+      suffix: lionWireSuffix(stripSourceMarks(String(raw?.suffix ?? "")), session.username),
       name: String(raw?.name ?? "").trim().slice(0, 200),
       geo: String(raw?.geo ?? "").slice(0, 40) || "inherited",
       label: String(raw?.label ?? "").trim().slice(0, 200),

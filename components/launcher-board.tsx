@@ -17,6 +17,7 @@ import {
   partnerConfig,
   pickAifPixel,
 } from "@/lib/partners";
+import { HS_FRESH_SOURCE } from "@/lib/hs-conversion-source";
 import { hsFullName, todaySaoPauloDDMM } from "@/lib/hs-launch";
 import { TEAM, teamHas } from "@/lib/team";
 import { toolEnsureMark } from "@/lib/tool-launch";
@@ -126,6 +127,9 @@ function freshCard(id: string, partner: PartnerConfig, owner: string): Campaign 
   // "<topic> | <GEO> | <lang> | " (owner 30.09: "в суфикс тот добавь сразу имя как оно и было, например Tima").
   const c = makeCampaign(id, namePrefixFor(partner, todayDDMM()), owner);
   if (partner.defaultRedirect) c.redirectType = partner.defaultRedirect;
+  // HS: a new card opens on the partner's NEW conversion source (owner call 11.12) — as their own
+  // launcher does. The buyer can switch it back to "Old - Default" on the card.
+  if (partner.lionLaunch) c.conversionSource = HS_FRESH_SOURCE;
   return c;
 }
 

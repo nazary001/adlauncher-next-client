@@ -27,6 +27,7 @@ import {
   geoSummary,
 } from "./catalog.ts";
 import { DEFAULT_PLATFORM_CHOICE, PLATFORM_CHOICES } from "./publisher-platforms.ts";
+import { hsConversionSourceLabel, hsConversionSourceOf } from "./hs-conversion-source.ts";
 
 export type TemplatePartner = "br" | "in" | "us" | "av" | "vc";
 export const TEMPLATE_PARTNERS: readonly TemplatePartner[] = ["br", "in", "us", "av", "vc"];
@@ -53,6 +54,7 @@ export const TEMPLATE_KEYS = [
   "copy",
   "cta",
   "redirectType",
+  "conversionSource",
   "headline",
   "countries",
   "locales",
@@ -433,6 +435,7 @@ export const TEMPLATE_FIELD_DEFS: readonly TemplateFieldDef[] = [
   { key: "copy", label: "Primary text", group: "Creative", preview: (f) => text(f.copy) },
   { key: "cta", label: "CTA", group: "Creative", preview: (f) => pick(CTAS)(f.cta) },
   { key: "redirectType", label: "Redirect type", group: "Creative", when: (p) => Boolean(p.lionLaunch), preview: (f) => pick(REDIRECT_TYPES)(f.redirectType) },
+  { key: "conversionSource", label: "Conversion source", group: "Creative", when: (p) => Boolean(p.lionLaunch), preview: (f) => hsConversionSourceLabel(hsConversionSourceOf(f.conversionSource)) },
   { key: "headline", label: "Headline", group: "Creative", when: (p) => !p.lionLaunch, preview: (f) => text(f.headline) },
 
   { key: "countries", label: "Geo", group: "Targeting", preview: (f) => (!f.countries || f.countries.length === 0 ? "—" : f.countries[0] === "WW" ? "World" : f.countries.length <= 2 ? geoSummary(f.countries) : list(f.countries, 4)) },

@@ -45,6 +45,11 @@ export type Campaign = {
   landing: string;
   gcm: string;
   redirectType: string;
+  /** HS cards: where the campaign takes its conversions from — "default" (the partner's "Old -
+   *  Default") or "new" ("New - Ditus": `px_src=1` in the link + a NEW-…-SRC marker in the name;
+   *  HIGH ADX through LION only — lib/hs-conversion-source). A fresh HS card is born "new"
+   *  (HS_FRESH_SOURCE); missing = "default" — a card from a tab opened before the pick existed. */
+  conversionSource?: "default" | "new";
   paramMode: string;
   headline: string;
   countries: string[];

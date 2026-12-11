@@ -18,6 +18,7 @@ import { dupBidPlan, dupBiddingMismatch } from "@/lib/lion-dup-bid";
 import { explainDupRefusal } from "@/lib/hs-dup-refusal";
 import { dupWireCountries, lionDuplicateTargeting, type GeoOverride } from "@/lib/targeting-override";
 import type { ShotBinds } from "@/lib/hs-shot-binds";
+import type { HsConvPick } from "@/lib/hs-conversion-source";
 
 /** One validated shot of a duplicate wave, as the route resolved it (JSON — it is stored in the job). */
 export type HsDupShot = {
@@ -28,6 +29,9 @@ export type HsDupShot = {
   bidStrategy: string;
   /** Per-row strategy switch ("" = the source's) — LION duplicate v2 takes bid_strategy. */
   bidStrategyOverride: string;
+  /** Per-row conversion source ("" / absent = the source's — a job queued before the pick existed
+   *  has none): rides to LION as `conversion_source` only when picked. */
+  conversionSource?: HsConvPick;
   bidLabel: string;
   /** Destination account currency (LION catalog, filled by validation). */
   currency: string;
@@ -190,6 +194,8 @@ export async function runHsDupShot(s: HsDupShot, deps: HsDupShotDeps): Promise<H
       ...(roasGoal != null ? { roas_goal: roasGoal } : {}),
       ...(plan.conversionEvent ? { conversion_event: plan.conversionEvent } : {}),
       ...targeting,
+      // The row's pick only — unpicked rows keep the source's source, as before the field existed.
+      ...(s.conversionSource ? { conversion_source: s.conversionSource } : {}),
     });
     const lionTaskId = (result.task_ids ?? []).map(String).filter(Boolean)[0];
     if (!lionTaskId) {

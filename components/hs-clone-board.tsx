@@ -10,6 +10,7 @@ import { UploadingNotice } from "./upload-guard";
 import { decorateAccountOptions, fmtCountdown, useAcctLimits, windowMinutes } from "./use-acct-limit";
 import { CLONE_DEFAULT_BUDGET, bidKind, bidTag, budgetOnStrategyChange, limitMoneyCents, moneyCentsLabel, moneyLabel, parseMoney } from "@/lib/types";
 import { cleanSourceTail, lionWireSuffix, withOwnAcr } from "@/lib/hs-clone-name";
+import { HS_CONV_PICKS, type HsConvPick, clonePickProblem, cloneSourceMark, isHighAdxName, sourceMarkOf, stripSourceMarks } from "@/lib/hs-conversion-source";
 import { carriesOwnName } from "@/lib/own-name";
 import { BID_STRATEGIES, geoSummary } from "@/lib/catalog";
 import { HS_TOKEN_MARK, splitHsGrammar, stripTokenMark, todaySaoPauloDDMM } from "@/lib/hs-launch";
@@ -96,6 +97,10 @@ type Row = {
    *  09-09: the token rails rebuild the ad set, /jurar/ and LION duplicate v2 take
    *  bid_strategy natively). */
   bidStrategy: string;
+  /** The clone's conversion source (partner field, 11.12): "" = as the source, "default" = Old -
+   *  Default, "new" = New - Ditus. Counts on the two LION rails only (duplicate and JURO — the
+   *  token / TOOL rails copy the source's link as it is). lib/hs-conversion-source. */
+  convSource: HsConvPick;
   /** Editable daily budget — cash-register display ("10,00", digits fill cents) → cents on the wire. */
   budget: string;
   suffix: string;
@@ -152,16 +157,19 @@ function origBidLabel(info: NonNullable<Row["info"]>): string {
  *  buyer's to replace. A source's channel marker ("TOKEN - " / "GCL TOOL - ", sits right before
  *  the tail) is STRIPPED here: the marker states how a run was CREATED, so the clone re-earns it only from
  *  the rail it fires on — never by inheritance. Unparseable names fall back to
- *  everything-is-tail (marker-stripped all the same). */
+ *  everything-is-tail (marker-stripped all the same).
+ *  The conversion-source marker (NEW-ROAS-SRC / NEW-PX-SRC, right after the countries) is not tail
+ *  either: the board writes it into the fixed part from the row's pick (rowSrcPart), so it is
+ *  taken out of the editable tail here — and never rides to LION as name_suffix. */
 function splitLionName(sourceName: string, ddmm: string): { prefix: string; tail: string } {
   const m = splitHsGrammar(sourceName);
-  if (!m) return { prefix: "", tail: stripToolMark(stripTokenMark(sourceName)) };
+  if (!m) return { prefix: "", tail: stripToolMark(stripTokenMark(stripSourceMarks(sourceName))) };
   let prefix = m.prefix.replace(/^\[\d{2}\/\d{2}\]/, `[${ddmm}]`);
   if (!/\(CLONE\)/.test(prefix)) prefix = prefix.replace(/API/, "API (CLONE)");
   // The clone is this team's, whoever launched the source (lib/hs-clone-name withOwnAcr).
   // A LION-born source's tail opens with LION's landing family and ends with its random tag —
   // LION's own words, which it writes afresh on the clone (lib/hs-clone-name cleanSourceTail).
-  return { prefix: withOwnAcr(prefix, TEAM.label), tail: cleanSourceTail(stripToolMark(stripTokenMark(m.tail.trim()))) };
+  return { prefix: withOwnAcr(prefix, TEAM.label), tail: cleanSourceTail(stripToolMark(stripTokenMark(stripSourceMarks(m.tail.trim())))) };
 }
 
 /** Default tail = the source's old tail + " - <owner>" (the buyer duplicating it), matching the
@@ -194,6 +202,7 @@ const freshRow = (campaignId: string, n: number): Row => ({
   failed: false,
   bid: "",
   bidStrategy: "", // seeded with the source's strategy once the LION facts land
+  convSource: "", // as the source
   // Cash-register seed (owner ask 09-08): the field always shows cents, digits fill from the right.
   // $10 until LION says how the source bids — a min-ROAS source lifts it to $50 (owner rule 09-11).
   budget: moneyCentsLabel(CLONE_DEFAULT_BUDGET),
@@ -252,6 +261,8 @@ export function HsCloneBoard({
   const [page, setPage] = useState("");
   const [pixel, setPixel] = useState("");
   const [copies, setCopies] = useState("1");
+  /** The wave's conversion-source pick (Settings) — what rows added later are born with. */
+  const [convDefault, setConvDefault] = useState<HsConvPick>("");
   const [previewed, setPreviewed] = useState(false);
   const [firing, setFiring] = useState(false);
   /** Synchronous double-click latch for the fire button (the React state above re-renders too late). */
@@ -387,6 +398,51 @@ export function HsCloneBoard({
    *  "exotic" option, pickable back = unswitched). */
   const strategyOptions =
     effDupChannel === "juro" ? BID_STRATEGIES.filter((o) => juroLionStrategyAccepted(o.value)) : BID_STRATEGIES;
+  // ---- conversion source (partner field, 11.12 — lib/hs-conversion-source) ----
+  /** The pick is the buyer's on the two LION rails (LION's duplicate and /jurar/ take
+   *  `conversion_source`); the token / TOOL rails copy the source's link, so its source stays. */
+  const convPickable = effDupChannel === "lion" || effDupChannel === "juro";
+  /** Sources the pick makes sense on: HIGH ADX, one already on the new source, or a name off the
+   *  grammar (LION judges it; so does a row whose source is not read yet). On the others — a META
+   *  ADX source — there is nothing to choose: the row shows no pick, and a pick stored on it (the
+   *  wave-level one) is not used. What the row shows is what is sent. */
+  const rowTakesPick = (r: Row): boolean =>
+    convPickable && (!r.info || isHighAdxName(r.info.name) || Boolean(sourceMarkOf(r.info.name)) || !/\(#ADX[^)]*\)/.test(r.info.name));
+  const rowPick = (r: Row): HsConvPick => (rowTakesPick(r) ? r.convSource : "");
+  /** A pick LION would refuse on this rail (New on a non-HIGH source; Old on a JURO copy of a
+   *  publication that is already on the new source) — null = fine. */
+  const rowPickProblem = (r: Row): string | null =>
+    convPickable && r.info ? clonePickProblem(rowPick(r), r.info.name, effDupChannel === "juro" ? "juro" : "duplicate") : null;
+  /** The clone's marker as a piece of the FIXED name part ("NEW-ROAS-SRC - " / "") — right after
+   *  the countries on every rail, where LION writes it and its reports look for it. */
+  const rowSrcPart = (r: Row): string => {
+    const mark = cloneSourceMark({ pick: rowPick(r), sourceMark: sourceMarkOf(r.info?.name ?? ""), strategy: rowStrategy(r), switched: rowSwitched(r) });
+    return mark ? `${mark} - ` : "";
+  };
+  /** Settings' "Conversion source": one pick for the whole wave. It lands on every row LION would
+   *  take it on (a META ADX source cannot go to New - Ditus — that row keeps its own) and becomes
+   *  the pick of rows added later. Same row rule as any buyer edit: queued rows reopen, held stay. */
+  const setAllConvSource = (v: HsConvPick) => {
+    const kind = effDupChannel === "juro" ? "juro" : "duplicate";
+    setConvDefault(v);
+    setRows((rs) =>
+      rs.map((r) =>
+        r.convSource === v || r.state === "sending" || clonePickProblem(v, r.info?.name ?? "", kind) !== null
+          ? r
+          : { ...r, convSource: v, ...(r.state === "unsure" ? {} : { state: "idle" as const, msg: undefined }) },
+      ),
+    );
+    setPreviewed(false);
+  };
+  /** What Settings shows: the common pick of the rows that take one, "mixed" when they differ, the
+   *  wave's own when no row takes a pick. */
+  const pickRows = rows.filter(rowTakesPick);
+  const waveConv: HsConvPick | "mixed" =
+    pickRows.length === 0 ? convDefault : pickRows.every((r) => r.convSource === pickRows[0].convSource) ? pickRows[0].convSource : "mixed";
+  /** The buyer's tail without a marker typed (or left) in it — the marker is the board's to write. */
+  const rowTail = (r: Row): string => stripSourceMarks(r.suffix).trim();
+  /** The pick is drawn on a read source that takes one (rowTakesPick) — nowhere else. */
+  const rowShowsPick = (r: Row): boolean => rowTakesPick(r) && r.info !== null && r.info.status !== "UNREADABLE";
   // JURO relaunches the source's page POSTS — the ads live on the source post's fanpage, so
   // there is no page bind at all on either channel (LION checks the executor profile's page
   // catalog; the token rail checks our token's own page access — both server-side).
@@ -528,7 +584,7 @@ export function HsCloneBoard({
       const have = new Set(rs.map((r) => r.campaignId));
       const fresh = ids
         .filter((id) => !have.has(id))
-        .map((id) => freshRow(id, ++counter.current));
+        .map((id) => ({ ...freshRow(id, ++counter.current), convSource: convDefault }));
       return [...rs, ...fresh].slice(0, MAX_SOURCES);
     });
     setDraftId("");
@@ -923,6 +979,9 @@ export function HsCloneBoard({
    *  whole wave dying on bid_strategy_invalid (audit 09-09). */
   const strategyUnsupported =
     effDupChannel === "juro" ? validRows.filter((r) => rowSwitched(r) && !juroLionStrategyAccepted(r.bidStrategy)).length : 0;
+  /** Rows whose conversion-source pick LION would refuse on this rail — the fire blocks and the
+   *  row names why, instead of the shot dying in the drawer. */
+  const convPickBad = validRows.filter((r) => rowPickProblem(r) !== null).length;
 
   // The server pump takes the whole wave in ONE call and paces/polls/activates it after the
   // response (fire-and-forget, owner ask 08-14) — its shot cap must fit the pump's time budget.
@@ -991,6 +1050,7 @@ export function HsCloneBoard({
     strategyBidMissing > 0 ||
     currencyBidMissing > 0 ||
     strategyUnsupported > 0 ||
+    convPickBad > 0 ||
     hiddenRows > 0 ||
     toolGeoRows > 0 ||
     toolForeignRows.length > 0 ||
@@ -1056,6 +1116,12 @@ export function HsCloneBoard({
       // via toolEnsureMark), LION waves stay unmarked — splitLionName already stripped any marker
       // the SOURCE was born with.
       const mark = effDupChannel === "token" ? HS_TOKEN_MARK : effDupChannel === "tool" ? TOOL_MARK : "";
+      // Conversion source: the marker is part of the FIXED name (right after the countries, before
+      // any channel marker) — from the row's pick on the LION rails, the source's own elsewhere;
+      // the tail never carries one. The pick itself rides only when the buyer made one.
+      const src = rowSrcPart(r);
+      const tail = rowTail(r);
+      const pick = rowPick(r);
       // Display-only "what it bids on" tag for the monitor card (the server forwards it verbatim to
       // the task row): the row's OWN typed bid when it has one, else the source's inherited bid;
       // effective strategy = the switched one, else the source's. "" (nothing known yet) → the
@@ -1072,6 +1138,7 @@ export function HsCloneBoard({
         // The row's SWITCHED strategy — the token rails rebuild the ad set around it, /jurar/ and
         // LION duplicate v2 take it as bid_strategy (unswitched rows omit it = inherit).
         ...(rowSwitched(r) ? { bidStrategyOverride: r.bidStrategy } : {}),
+        ...(pick ? { conversionSource: pick } : {}),
         geo,
         // LION JURO: LION builds the name itself (`… API - JURO - …`) — only the buyer's tail
         // rides as name_suffix. Token JURO: WE own the name — the JURO-marked prefix + the TOKEN
@@ -1079,18 +1146,18 @@ export function HsCloneBoard({
         // + channel marker + tail.
         ...(effDupChannel === "juro"
           ? {
-              suffix: r.suffix.trim(),
+              suffix: tail,
               // The exact board name for the pump's post-birth Graph rename (LION's own JURO
               // name keeps ITS family word and geo list — owner ask 09-09: the full typed name).
-              ...(r.info?.name ? { name: `${juroPrefixPreview(prefix)}${r.suffix.trim()}`.trim() } : {}),
+              ...(r.info?.name ? { name: `${juroPrefixPreview(prefix)}${src}${tail}`.trim() } : {}),
             }
           : effDupChannel === "juro-token"
-            ? { name: r.info?.name ? `${juroPrefixPreview(prefix)}${HS_TOKEN_MARK}${r.suffix.trim()}`.trim() : r.suffix.trim() }
+            ? { name: r.info?.name ? `${juroPrefixPreview(prefix)}${src}${HS_TOKEN_MARK}${tail}`.trim() : tail }
             : // TOOL builds the SAME wave body as the token-duplicate path — the full board name
               // (prefix + TOOL marker + tail), which the server re-ensures via toolEnsureMark.
               effDupChannel === "token" || effDupChannel === "tool"
               ? r.info?.name
-                ? { name: `${prefix}${mark}${r.suffix.trim()}`.trim() }
+                ? { name: `${prefix}${src}${mark}${tail}`.trim() }
                 : {}
               : {
                   // LION duplicate: LION writes the whole name itself and honours ONLY
@@ -1100,8 +1167,8 @@ export function HsCloneBoard({
                   // The WHOLE edited tail rides (owner report 09-09: the addition-only wire
                   // dropped every source-tail tag from LION's name); the exact board `name`
                   // lands on the campaign through the pump's Graph rename right after birth.
-                  suffix: lionWireSuffix(r.suffix, user?.username ?? ""),
-                  ...(r.info?.name ? { name: `${prefix}${r.suffix.trim()}`.trim() } : {}),
+                  suffix: lionWireSuffix(tail, user?.username ?? ""),
+                  ...(r.info?.name ? { name: `${prefix}${src}${tail}`.trim() } : {}),
                 }),
         // Targeting override — JURO sends it natively in the jurar wire; the other rails patch
         // the clone (token rail: before creating the ad set; LION rail: Graph after birth).
@@ -1597,6 +1664,34 @@ export function HsCloneBoard({
                   className="h-9 w-full rounded-lg border border-line bg-surface2 px-3 text-[13px] font-mono tabular-nums text-ink outline-none transition-colors hover:border-line2 focus:border-accent/60 focus:ring-2 focus:ring-accent/15"
                 />
               </Field>
+              {/* The partner's "Conversion Source" for the whole wave (LION rails only — LION's
+                  duplicate and /jurar/ take it; the token / TOOL rails copy the source's link). */}
+              {convPickable ? (
+                <Field
+                  label="Conversion source"
+                  hint="for every row LION takes it on · HIGH ADX only · a row can set its own"
+                >
+                  <select
+                    value={waveConv}
+                    onChange={(e) => {
+                      if (e.target.value !== "mixed") setAllConvSource(e.target.value as HsConvPick);
+                    }}
+                    aria-label="Conversion source for every row"
+                    className="h-9 w-full cursor-pointer rounded-lg border border-line bg-surface2 px-3 text-[13px] text-ink outline-none transition-colors hover:border-line2 focus:border-accent/60 focus:ring-2 focus:ring-accent/15"
+                  >
+                    {waveConv === "mixed" ? (
+                      <option value="mixed" className="bg-surface text-ink">
+                        Mixed — rows differ
+                      </option>
+                    ) : null}
+                    {HS_CONV_PICKS.map((o) => (
+                      <option key={o.value || "as-source"} value={o.value} className="bg-surface text-ink">
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              ) : null}
 
               <button
                 type="button"
@@ -1720,6 +1815,13 @@ export function HsCloneBoard({
                   {strategyUnsupported} row{strategyUnsupported === 1 ? " is" : "s are"} switched to a strategy LION&apos;s
                   JURO can&apos;t take (no cost cap there) — pick bid cap / min ROAS / lowest cost on{" "}
                   {strategyUnsupported === 1 ? "that row" : "those rows"}.
+                </p>
+              ) : null}
+              {convPickBad > 0 ? (
+                <p className="animate-pop-in text-center text-[11px] font-semibold leading-relaxed text-warn">
+                  {convPickBad} row{convPickBad === 1 ? " has" : "s have"} a Conversion source LION would refuse here (New - Ditus
+                  needs a HIGH ADX source; a JURO copy of a New - Ditus source cannot go back to Old - Default) — set{" "}
+                  {convPickBad === 1 ? "that row" : "those rows"} to “As source”.
                 </p>
               ) : null}
               {hiddenRows > 0 ? (
@@ -1871,15 +1973,18 @@ export function HsCloneBoard({
                   ? (() => {
                       const p = relabelNameGeo(splitLionName(r.info.name, todaySaoPauloDDMM()).prefix, r.countries);
                       if (!p) return r.info.name;
-                      if (effDupChannel === "juro") return `${juroPrefixPreview(p)}…`;
-                      if (effDupChannel === "juro-token") return juroPrefixPreview(p) + HS_TOKEN_MARK;
+                      // The conversion-source marker follows the countries on every rail (rowSrcPart).
+                      const src = rowSrcPart(r);
+                      if (effDupChannel === "juro") return `${juroPrefixPreview(p)}${src}…`;
+                      if (effDupChannel === "juro-token") return juroPrefixPreview(p) + src + HS_TOKEN_MARK;
                       // LION duplicate: LION fills "<family> <lang> <random5>" itself (ellipsis), then
                       // appends the buyer's addition; token/TOOL duplicates carry the exact board-built name.
-                      if (effDupChannel === "token") return p + HS_TOKEN_MARK;
-                      if (effDupChannel === "tool") return p + TOOL_MARK;
-                      return `${p}…`;
+                      if (effDupChannel === "token") return p + src + HS_TOKEN_MARK;
+                      if (effDupChannel === "tool") return p + src + TOOL_MARK;
+                      return `${p}${src}…`;
                     })()
                   : "";
+                const pickProblem = rowPickProblem(r);
                 const geoInherited = r.info?.countries.length
                   ? geoSummary(r.info.countries)
                   : r.info?.name
@@ -1915,7 +2020,12 @@ export function HsCloneBoard({
                         <span className="mb-1 block font-mono text-[10.5px] font-semibold text-danger">LION read failed</span>
                       ) : (
                         <span
-                          className="mb-1 flex items-center gap-1 truncate font-mono text-[10.5px] text-faint"
+                          className={
+                            "mb-1 flex items-center gap-1 font-mono text-[10.5px] text-faint " +
+                            // A name carrying a conversion-source marker wraps instead of being cut:
+                            // the marker sits at the END of the fixed part and must stay in sight.
+                            (rowSrcPart(r) ? "" : "truncate")
+                          }
                           title={fixedName ? `${fixedName} — fixed, LION's grammar` : undefined}
                         >
                           <LockIcon className="h-2.5 w-2.5 shrink-0" />
@@ -1960,6 +2070,42 @@ export function HsCloneBoard({
                             <BidKindTag strategy={r.info.bidStrategy} />
                             <span>{origBidLabel(r.info)}</span>
                           </span>
+                        ) : null}
+                        {/* Conversion source of the CLONE — the partner's own pick, labels letter
+                            for letter ("Old - Default" / "New - Ditus"); "As source" keeps what the
+                            source runs on. LION rails only, and only where there is a choice. */}
+                        {rowShowsPick(r) && r.info ? (
+                          <label
+                            className={
+                              "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] " +
+                              (pickProblem
+                                ? "border-danger/40 bg-danger/10 text-danger"
+                                : r.convSource
+                                  ? "border-accent/50 bg-surface text-[#9db8ff]"
+                                  : "border-line bg-surface text-faint")
+                            }
+                            title={
+                              pickProblem ??
+                              "Conversion source of the clone, as in the partner's launcher. New - Ditus = px_src=1 on the link + the NEW-…-SRC marker in the name"
+                            }
+                          >
+                            <span className="font-mono text-dim">source</span>
+                            <select
+                              value={r.convSource}
+                              onChange={(e) => editRow(r.id, { convSource: e.target.value as HsConvPick })}
+                              aria-label="Conversion source of the clone"
+                              className="cursor-pointer appearance-none bg-transparent font-medium outline-none"
+                            >
+                              {HS_CONV_PICKS.map((o) => (
+                                <option key={o.value || "as-source"} value={o.value} className="bg-surface text-ink">
+                                  {o.value === ""
+                                    ? `${o.label} (${sourceMarkOf(r.info?.name ?? "") ? "New - Ditus" : "Old - Default"})`
+                                    : o.label}
+                                </option>
+                              ))}
+                            </select>
+                            <ChevronDownIcon className="h-2.5 w-2.5 shrink-0 text-faint" />
+                          </label>
                         ) : null}
                         {/* Source fanka(s) + live fill. In JURO mode the copies LAND here, so the
                             chip also shows what the wave needs — red when it won't fit (the fire
@@ -2452,14 +2598,14 @@ export function HsCloneBoard({
                       <span className="text-ink">
                         {r.info?.name
                           ? (effDupChannel === "juro"
-                              ? `${juroPrefixPreview(relabelNameGeo(splitLionName(r.info.name, todaySaoPauloDDMM()).prefix, r.countries))}… ${r.suffix.trim()}`
+                              ? `${juroPrefixPreview(relabelNameGeo(splitLionName(r.info.name, todaySaoPauloDDMM()).prefix, r.countries))}${rowSrcPart(r)}… ${rowTail(r)}`
                               : effDupChannel === "juro-token"
-                                ? `${juroPrefixPreview(relabelNameGeo(splitLionName(r.info.name, todaySaoPauloDDMM()).prefix, r.countries))}${HS_TOKEN_MARK}${r.suffix.trim()}`
+                                ? `${juroPrefixPreview(relabelNameGeo(splitLionName(r.info.name, todaySaoPauloDDMM()).prefix, r.countries))}${rowSrcPart(r)}${HS_TOKEN_MARK}${rowTail(r)}`
                                 : effDupChannel === "tool"
-                                  ? `${relabelNameGeo(splitLionName(r.info.name, todaySaoPauloDDMM()).prefix, r.countries)}${TOOL_MARK}${r.suffix.trim()}`
+                                  ? `${relabelNameGeo(splitLionName(r.info.name, todaySaoPauloDDMM()).prefix, r.countries)}${rowSrcPart(r)}${TOOL_MARK}${rowTail(r)}`
                                   : effDupChannel === "token"
-                                    ? `${relabelNameGeo(splitLionName(r.info.name, todaySaoPauloDDMM()).prefix, r.countries)}${HS_TOKEN_MARK}${r.suffix.trim()}`
-                                    : `${relabelNameGeo(splitLionName(r.info.name, todaySaoPauloDDMM()).prefix, r.countries)}… ${lionWireSuffix(r.suffix, user?.username ?? "")}`
+                                    ? `${relabelNameGeo(splitLionName(r.info.name, todaySaoPauloDDMM()).prefix, r.countries)}${rowSrcPart(r)}${HS_TOKEN_MARK}${rowTail(r)}`
+                                    : `${relabelNameGeo(splitLionName(r.info.name, todaySaoPauloDDMM()).prefix, r.countries)}${rowSrcPart(r)}… ${lionWireSuffix(rowTail(r), user?.username ?? "")}`
                             ).slice(0, 110)
                           : `#${r.campaignId}`}
                       </span>{" "}
@@ -2477,6 +2623,9 @@ export function HsCloneBoard({
                         : bidKind(rowStrategy(r)) === "none"
                           ? " · lowest cost"
                           : " · bid inherited"}
+                      {rowPick(r) ? (
+                        <span className="text-[#9db8ff]"> · source → {HS_CONV_PICKS.find((o) => o.value === rowPick(r))?.label}</span>
+                      ) : null}
                       {r.countries.length > 0 ? (
                         <span className="text-[#9db8ff]"> · geo → {overrideGeoLabel(r.countries)}</span>
                       ) : null}

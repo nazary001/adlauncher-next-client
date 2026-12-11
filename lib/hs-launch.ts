@@ -6,6 +6,10 @@ import type { LinkSegment } from "./partners";
 import { CONVERSION_EVENTS } from "./catalog";
 import { TOOL_MARK } from "./tool-launch";
 import { TEAM } from "./team.ts";
+import { HS_PX_SRC, hsNewSource, hsSourceMark, linkHasPxSrc, sourceMarkOf } from "./hs-conversion-source.ts";
+
+/** The rail a fresh HS campaign is created on. */
+export type HsChannel = "lion" | "token" | "tool";
 
 /** LION validates the `(REDIR_LABEL)` name segment against redirect_type with this exact map. */
 export const HS_REDIRECT_LABELS: Record<string, string> = {
@@ -37,7 +41,7 @@ function hsEventLabel(c: Pick<Campaign, "conversionEvent" | "bidStrategy">): str
   return CONVERSION_EVENTS.find((e) => e.value === value)?.label ?? "Purchase";
 }
 
-type HsLinkCampaign = Pick<Campaign, "redirectType" | "conversionEvent" | "bidStrategy">;
+type HsLinkCampaign = Pick<Campaign, "redirectType" | "conversionEvent" | "bidStrategy"> & { conversionSource?: string };
 
 /**
  * Destination-link builder for HS creates (mirrors MO's segments→join one-truth pattern): the
@@ -60,16 +64,31 @@ type HsLinkCampaign = Pick<Campaign, "redirectType" | "conversionEvent" | "bidSt
  *
  * A base that already carries `utm_source=` is treated as fully built and goes out untouched, so
  * pasting an old campaign's complete link can't double-append the tail.
+ *
+ * CONVERSION SOURCE (lib/hs-conversion-source, partner forms read 11.12): a HIGH ADX launch on
+ * "New - Ditus" ends with `&px_src=1` — on a fully built base too, when it is not there yet. With
+ * minimum ROAS it also fires the way the partner's ROAS Weapon does (`pixel_mode=multi
+ * &fire=pageview`; 1 753 of their 1 765 NEW-ROAS-SRC weapon campaigns on 11.12). "Old - Default"
+ * links are byte for byte what they were before the pick existed.
  */
 export function hsLinkSegments(
   baseRaw: string,
   pixelId: string,
   acr: string,
   c: HsLinkCampaign,
+  channel: HsChannel = "lion",
 ): LinkSegment[] {
   const base = baseRaw.trim();
   if (!base) return [];
-  if (/[?&]utm_source=/.test(base)) return [{ text: base, role: "slug" }];
+  const newSource = hsNewSource(c, channel);
+  if (/[?&]utm_source=/.test(base)) {
+    return newSource && !linkHasPxSrc(base)
+      ? [
+          { text: base, role: "slug" },
+          { text: `&${HS_PX_SRC}`, role: "fire" },
+        ]
+      : [{ text: base, role: "slug" }];
+  }
   const sep = base.includes("?") ? "&" : "?";
   const mb = (acr || TEAM.label).toLowerCase();
   if (c.redirectType === "HIGH ADX") {
@@ -82,7 +101,13 @@ export function hsLinkSegments(
         role: "params",
       },
       { text: `&pixel=${pixelId}`, role: "pixel" },
-      { text: `&event=${hsEventLabel(c)}&pixel_mode=single&fire=click`, role: "fire" },
+      {
+        text:
+          `&event=${hsEventLabel(c)}` +
+          (newSource && bidKind(c.bidStrategy) === "roas" ? "&pixel_mode=multi&fire=pageview" : "&pixel_mode=single&fire=click") +
+          (newSource ? `&${HS_PX_SRC}` : ""),
+        role: "fire",
+      },
     ];
   }
   return [
@@ -93,8 +118,8 @@ export function hsLinkSegments(
 }
 
 /** Full ad link = the segments joined — what the launch payload sends and Copy copies. */
-export function hsFinalLink(base: string, pixelId: string, acr: string, c: HsLinkCampaign): string {
-  return hsLinkSegments(base, pixelId, acr, c)
+export function hsFinalLink(base: string, pixelId: string, acr: string, c: HsLinkCampaign, channel: HsChannel = "lion"): string {
+  return hsLinkSegments(base, pixelId, acr, c, channel)
     .map((s) => s.text)
     .join("");
 }
@@ -157,30 +182,33 @@ export function hsEnsureTokenMark(name: string): string {
 }
 
 /** LION-validated name prefix: `[DD/MM] (ACR) API - (LABEL) - [CODES] - `; the FB Token channel
- *  appends its ` TOKEN - ` marker (fixed part — the buyer's tail starts after it). Placeholders
+ *  appends its ` TOKEN - ` marker (fixed part — the buyer's tail starts after it). A launch on
+ *  the new conversion source carries its marker right after the countries, where the partner's own
+ *  forms put it: `… - [US] - NEW-ROAS-SRC - ` (lib/hs-conversion-source). Placeholders
  *  keep the card preview readable while segments are still unpicked; the server never sends
  *  placeholders (validation rejects the campaign first). */
 export function hsNamePrefix(
-  c: Pick<Campaign, "redirectType" | "countries">,
+  c: Pick<Campaign, "redirectType" | "countries"> & { bidStrategy?: string; conversionSource?: string },
   acr: string,
   ddmm: string,
-  channel: "lion" | "token" | "tool" = "lion",
+  channel: HsChannel = "lion",
 ): string {
   const label = HS_REDIRECT_LABELS[c.redirectType] ?? "…";
   const codes = c.countries.length ? hsCountryCodes(c.countries).join(", ") : "…";
   // The TOKEN slot carries the channel marker: FB Token → TOKEN -, TOOL → GCL TOOL - (the single
   // TOOL_MARK from lib/tool-launch — one source of truth so the two rails can never drift), LION → none.
   const mark = channel === "token" ? HS_TOKEN_MARK : channel === "tool" ? TOOL_MARK : "";
-  return `[${ddmm}] (${acr || "ACR"}) API - (${label}) - [${codes}] - ${mark}`;
+  const source = hsNewSource(c, channel) ? `${hsSourceMark(c.bidStrategy ?? "")} - ` : "";
+  return `[${ddmm}] (${acr || "ACR"}) API - (${label}) - [${codes}] - ${source}${mark}`;
 }
 
 /** Full campaign name = LION prefix (channel-marked for the FB Token rail) + the user's
  *  free-text suffix. */
 export function hsFullName(
-  c: Pick<Campaign, "redirectType" | "countries" | "name">,
+  c: Pick<Campaign, "redirectType" | "countries" | "name"> & { bidStrategy?: string; conversionSource?: string },
   acr: string,
   ddmm: string,
-  channel: "lion" | "token" | "tool" = "lion",
+  channel: HsChannel = "lion",
 ): string {
   return `${hsNamePrefix(c, acr, ddmm, channel)}${c.name.trim()}`;
 }
@@ -190,9 +218,17 @@ const isHttpUrl = (v: string): boolean => /^https?:\/\/\S+$/i.test(v.trim());
 /**
  * Server-side validation before anything is sent to LION. Returns the first problem as a short
  * machine-friendly string (mirrors the /api/launch guard style), or null when launchable.
+ * `channel` = the rail the campaign is created on (the conversion-source rules depend on it).
  */
-export function hsCampaignError(c: Campaign, creatives: string[]): string | null {
+export function hsCampaignError(c: Campaign, creatives: string[], channel: HsChannel = "lion"): string | null {
   if (!c.name.trim()) return "name_required";
+  // The new source's marker and px_src go together and are the launcher's to write (the partner
+  // refuses a campaign that has only one of the two) — a marker typed into the tail, or a pasted
+  // link that says "new source" on a launch that is not, would break the pair.
+  if (sourceMarkOf(c.name)) return "name_has_source_marker — remove NEW-…-SRC from the name: the Conversion source pick writes it";
+  if (linkHasPxSrc(c.link) && !hsNewSource(c, channel)) {
+    return "link_has_px_src — the link carries px_src (the New - Ditus source): pick New - Ditus in Conversion source, or remove px_src from the link";
+  }
   if (!HS_REDIRECT_LABELS[c.redirectType]) return "redirect_type_invalid";
   if (c.countries.length === 0) return "countries_required";
   if (!c.title.trim()) return "title_required";
@@ -286,6 +322,8 @@ export function hsCreatePayload(
     // The wire link is BUILT here, never pasted raw: base landing + tracking tail + the card's
     // pixel (same segments the card previews — one source of truth).
     link: hsFinalLink(c.link, c.pixel, acr, c),
+    // Sent only on the new source — an "Old - Default" request is the one it was before the pick.
+    ...(hsNewSource(c) ? { conversion_source: "new" } : {}),
     daily_budget: Math.round(parseMoney(c.budget) * 100),
     ...(wireBid != null ? { bid: wireBid } : {}),
     bid_strategy: c.bidStrategy,

@@ -17,6 +17,7 @@ import {
   countryName,
 } from "@/lib/catalog";
 import { DEFAULT_PLATFORM_CHOICE, PLATFORM_CHOICES } from "@/lib/publisher-platforms";
+import { hsConversionSourceLabel, hsConversionSourceOf } from "@/lib/hs-conversion-source";
 import { CheckIcon, CopyIcon, XIcon } from "./icons";
 
 type Group = "Setup" | "Delivery" | "Creative" | "Targeting";
@@ -94,6 +95,14 @@ const FIELDS: Field[] = [
     group: "Creative",
     when: (p) => Boolean(p.lionLaunch),
     preview: (c) => optLabel(REDIRECT_TYPES, c.redirectType),
+  },
+  // Conversion source rides next to the redirect type it depends on (HS only).
+  {
+    key: "conversionSource",
+    label: "Conversion source",
+    group: "Creative",
+    when: (p) => Boolean(p.lionLaunch),
+    preview: (c) => hsConversionSourceLabel(hsConversionSourceOf(c.conversionSource)),
   },
   {
     key: "headline",

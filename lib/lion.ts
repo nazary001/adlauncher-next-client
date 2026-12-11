@@ -493,6 +493,9 @@ export async function lionDuplicate(args: {
   country_codes?: string[];
   /** FB locales as { name, id }; omitted = the source's languages, [] = all languages. */
   locales?: { name: string; id: string }[];
+  /** Conversion source (partner docs 11.12): "new" = px_src=1 on the clone's link + the NEW-…-SRC
+   *  marker in its name, "default" = the old source; omitted = the source's own. */
+  conversion_source?: "default" | "new";
 }): Promise<LionDuplicationResult> {
   assertOwnProfile(args.profile_slug);
   const body = (await lionPostOnce("/api/facebook/campaigns/duplicate/", {
@@ -512,6 +515,7 @@ export async function lionDuplicate(args: {
         ...(args.conversion_event ? { conversion_event: args.conversion_event } : {}),
         ...(args.country_codes ? { country_codes: args.country_codes } : {}),
         ...(args.locales ? { locales: args.locales } : {}),
+        ...(args.conversion_source ? { conversion_source: args.conversion_source } : {}),
       },
     ],
   })) as Record<string, unknown> | null;
@@ -558,6 +562,10 @@ export async function lionJurar(args: {
   bid_strategy?: string;
   starting_bid?: number;
   conversion_event: string;
+  /** Conversion source (partner docs 11.12): "new" (HIGH ADX publications only) = px_src=1 and
+   *  event_juro in the URL params + the NEW-…-SRC marker; "default" is refused on a publication
+   *  whose link already carries px_src; omitted = the publication's own source. */
+  conversion_source?: "default" | "new";
 }): Promise<LionJuroResult> {
   assertOwnProfile(args.profile_slug);
   const body = (await lionPostOnce("/api/facebook/campaigns/jurar/", {
@@ -578,6 +586,7 @@ export async function lionJurar(args: {
         name_suffix: args.name_suffix,
         ...(args.bid_strategy ? { bid_strategy: args.bid_strategy } : {}),
         ...(args.starting_bid != null ? { starting_bid: args.starting_bid } : {}),
+        ...(args.conversion_source ? { conversion_source: args.conversion_source } : {}),
       },
     ],
   })) as Record<string, unknown> | null;

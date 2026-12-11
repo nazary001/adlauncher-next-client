@@ -1,6 +1,7 @@
 import { NextResponse, after } from "next/server";
 import { bidKind, bidTag, parseMoney } from "@/lib/types";
 import { lionWireSuffix } from "@/lib/hs-clone-name";
+import { clonePickProblem, hsConvPickOf, stripSourceMarks } from "@/lib/hs-conversion-source";
 import { SUPPORTED_BID_STRATEGIES } from "@/lib/fb-launch";
 import { hsWireBid } from "@/lib/hs-launch";
 import { hsPageRefusal, reportPagesUsed } from "@/lib/hs-pages";
@@ -125,6 +126,9 @@ export async function POST(req: Request): Promise<NextResponse> {
        *  strategies — ROAS ↔ cap ↔ cost cap ↔ lowest. "" = the source's. A switched cap/ROAS row
        *  must carry a typed `bid` (nothing inherits across strategies). */
       bidStrategyOverride?: string;
+      /** Per-row conversion source (partner field, 11.12): "new" / "default"; "" or absent = as
+       *  the source — the field then stays off LION's wire (lib/hs-conversion-source). */
+      conversionSource?: string;
       /** Display-only bid/ROAS tag (bidTag) for the monitor card — forwarded verbatim to the row. */
       bidLabel?: string;
       /** Full clone name (fixed grammar prefix + edited tail) — the row title and the Graph rename.
@@ -197,6 +201,11 @@ export async function POST(req: Request): Promise<NextResponse> {
       // our payload builders) support — junk would only die inside LION's task.
       const strategyOverride = String(raw?.bidStrategyOverride ?? "").trim();
       if (strategyOverride && !SUPPORTED_BID_STRATEGIES.has(strategyOverride)) return bad("bid_strategy_invalid");
+      // Conversion source: a pick LION would refuse is named here, before anything is queued (the
+      // source's redirect type is read off its name — the row label).
+      const conversionSource = hsConvPickOf(raw?.conversionSource);
+      const pickProblem = clonePickProblem(conversionSource, String(raw?.label ?? ""), "duplicate");
+      if (pickProblem) return bad(`conversion_source_invalid — ${pickProblem} (#${campaignId})`);
       // The shot's own destination over the wave defaults (per-row binds, 09-08).
       const shotBinds = resolveShotBinds(raw, waveBinds, true);
       if ("error" in shotBinds) return bad(shotBinds.error);
@@ -207,12 +216,14 @@ export async function POST(req: Request): Promise<NextResponse> {
         bid,
         bidStrategy: String(raw?.bidStrategy ?? "").trim(),
         bidStrategyOverride: strategyOverride,
+        conversionSource,
         bidLabel: String(raw?.bidLabel ?? "").trim().slice(0, 40),
         currency: "",
         name: String(raw?.name ?? "").trim().slice(0, 200),
         // LION's family dropped (it writes its own in front), the buyer's login ensured at the end
         // and kept through the cap — the name is LION's own on a team without our FB token.
-        suffix: lionWireSuffix(String(raw?.suffix ?? ""), session.username),
+        // The NEW-…-SRC marker never rides in the suffix: LION writes it itself, after the countries.
+        suffix: lionWireSuffix(stripSourceMarks(String(raw?.suffix ?? "")), session.username),
         geo: String(raw?.geo ?? "").slice(0, 40) || "inherited",
         label: String(raw?.label ?? "").trim().slice(0, 200),
         override,

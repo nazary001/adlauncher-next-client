@@ -100,7 +100,7 @@ export async function POST(req: Request): Promise<Response> {
   if ("error" in parsed) return bad(parsed.error);
   const creatives: HsTokenCreative[] = parsed.creatives;
 
-  const invalid = hsCampaignError(c, creatives.map((x) => x.url));
+  const invalid = hsCampaignError(c, creatives.map((x) => x.url), "token");
   if (invalid) return bad(invalid);
   // MO-route parity: an event invalid for the objective dies at the ad-set step AFTER the
   // campaign exists (orphan shell) — reject before any write instead.
@@ -192,7 +192,8 @@ export async function POST(req: Request): Promise<Response> {
   // Server-authoritative name/link — same pure builders the card preview and the LION rail use;
   // "token" stamps the fixed TOKEN marker (this rail is the FB token by definition).
   const name = hsFullName(c, LION_ACR, todaySaoPauloDDMM(), "token");
-  const link = hsFinalLink(c.link, c.pixel, LION_ACR, c);
+  // "token": the new conversion source is LION-only — this rail's link never takes px_src.
+  const link = hsFinalLink(c.link, c.pixel, LION_ACR, c, "token");
   const geo = hsCountryCodes(c.countries).join(", ");
   const startTime = hsTokenStartTime();
 

@@ -121,7 +121,7 @@ export async function POST(req: Request): Promise<Response> {
   if ("error" in parsed) return bad(parsed.error);
   const creatives: HsTokenCreative[] = parsed.creatives;
 
-  const invalid = hsCampaignError(c, creatives.map((x) => x.url));
+  const invalid = hsCampaignError(c, creatives.map((x) => x.url), "tool");
   if (invalid) return bad(invalid);
   // Token/MO parity: an event invalid for the objective would only die at the ad-set step — reject
   // it before any write. (buildToolCampaign refuses an unmapped event by name too, but this keeps
@@ -210,7 +210,8 @@ export async function POST(req: Request): Promise<Response> {
   // hsFullName(...,"tool") stamps GCL TOOL in the TOKEN slot; toolEnsureMark re-ensures it server-side
   // (idempotent, and it NEVER lets a TOKEN- marker ride) so a stale/tampered client name is corrected.
   const name = toolEnsureMark(hsFullName(c, LION_ACR, todaySaoPauloDDMM(), "tool"));
-  const link = hsFinalLink(c.link, c.pixel, LION_ACR, c);
+  // "tool": the new conversion source is LION-only — this rail's link never takes px_src.
+  const link = hsFinalLink(c.link, c.pixel, LION_ACR, c, "tool");
   const geo = hsCountryCodes(c.countries).join(", ");
   const startTime = hsTokenStartTime();
   const currency = account.currency || "USD";
