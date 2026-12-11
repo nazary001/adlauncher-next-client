@@ -28,10 +28,13 @@ export function juroStoryPages(stories: string[]): { pageId: string; delta: numb
   return [...counts].map(([pageId, delta]) => ({ pageId, delta }));
 }
 
-/** The bid strategies LION's `/jurar/` documents as `bid_strategy` (partner docs 09-08): lowest
- *  cost (the default when no bid rides), bid cap (cents) and min ROAS (goal ×100). COST_CAP is
- *  documented for the bid ENDPOINTS only — never sent on this wire. */
-export const JURO_LION_BID_STRATEGIES = ["LOWEST_COST_WITHOUT_CAP", "LOWEST_COST_WITH_BID_CAP", "LOWEST_COST_WITH_MIN_ROAS"] as const;
+/** The bid strategies sent to LION's `/jurar/` as `bid_strategy`: lowest cost (the default when no
+ *  bid rides), bid cap (cents), cost cap (cents) and min ROAS (goal ×100).
+ *  COST_CAP joined on 11.12: a buyer's JURO copies of a cost-cap source were refused HERE while the
+ *  partner launches them — its Juro Weapon form lists "Cost Cap" (value COST_CAP) and LION's report
+ *  of that day carried 389 JURO-born COST_CAP campaigns. The REST page of /jurar/ still names the
+ *  other three only: LION's answer to a cost-cap shot rides onto the row verbatim, as any refusal. */
+export const JURO_LION_BID_STRATEGIES = ["LOWEST_COST_WITHOUT_CAP", "LOWEST_COST_WITH_BID_CAP", "COST_CAP", "LOWEST_COST_WITH_MIN_ROAS"] as const;
 
 export function juroLionStrategyAccepted(strategy: string): boolean {
   return (JURO_LION_BID_STRATEGIES as readonly string[]).includes(strategy);
@@ -71,14 +74,15 @@ export type JuroBidPlan =
 
 /**
  * jurar has NO bid inheritance: whatever rides the wire IS the new campaign's strategy. Since
- * 09-08 the buyer may switch that strategy per row (ROAS ↔ cap ↔ lowest — LION's /jurar/ takes
- * `bid_strategy` natively, unlike /duplicate/). The rules mirror the token JURO rail:
- *  - a switched cap/ROAS copy needs a TYPED bid (the source's bid means another thing);
+ * 09-08 the buyer may switch that strategy per row (ROAS ↔ bid cap ↔ cost cap ↔ lowest — LION's
+ * /jurar/ takes `bid_strategy` natively). The rules mirror the token JURO rail:
+ *  - a switched cap/ROAS copy needs a TYPED bid (the source's bid means another thing — bid cap
+ *    ↔ cost cap included);
  *  - an unswitched cap/ROAS copy rides the typed bid, else the source's own (unreadable →
  *    refuse rather than birth a shell Meta then rejects);
  *  - a lowest-cost copy (source's or switched) takes no bid — a typed one is refused instead
  *    of silently dropped (same honesty rule as the duplicate rails).
- * The human bid is scaled by the caller (hsWireBid "lion": ROAS ×100 / cap cents).
+ * The human bid is scaled by the caller (hsWireBid "lion": ROAS ×100 / bid cap and cost cap cents).
  */
 export function juroBidPlan(args: {
   sourceStrategy: string;
@@ -90,13 +94,6 @@ export function juroBidPlan(args: {
   const strategy = args.override || args.sourceStrategy;
   const switched = Boolean(args.override) && args.override !== args.sourceStrategy;
   const kind = juroBidKind(strategy);
-  if (kind !== "none" && !juroLionStrategyAccepted(strategy)) {
-    // An unswitched COST_CAP source would ride `bid_strategy: COST_CAP` onto a wire LION's
-    // jurar doesn't document (audit 09-09) — the shot would die inside LION with no reason.
-    return {
-      refusal: `source bids ${strategy} — LION's jurar takes lowest cost / bid cap / min ROAS only; switch the row's strategy`,
-    };
-  }
   if (kind === "none") {
     if (args.typedBid != null) {
       return {

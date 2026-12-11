@@ -94,7 +94,7 @@ export async function POST(req: Request): Promise<NextResponse> {
        *  wire by the copy's EFFECTIVE strategy (empty = the source's own bid). */
       bid?: string;
       /** Per-row strategy switch (owner ask 09-08): one of LION jurar's bid_strategy values —
-       *  ROAS ↔ cap ↔ lowest all reachable (/jurar/ builds a fresh campaign). "" = the source's.
+       *  ROAS ↔ bid cap ↔ cost cap ↔ lowest all reachable (/jurar/ builds a fresh campaign). "" = the source's.
        *  A switched cap/ROAS row must carry a typed `bid` (nothing inherits across strategies). */
       bidStrategyOverride?: string;
       /** Per-row conversion source (partner field, 11.12): "new" / "default"; "" or absent = the
@@ -149,11 +149,11 @@ export async function POST(req: Request): Promise<NextResponse> {
     }
     const override = parseGeoOverride(raw?.countries, raw?.locales);
     if (override && "error" in override) return bad(`targeting_override_${override.error}`);
-    // The strategy switch is validated against what /jurar/ documents — COST_CAP (a bid-endpoint
-    // value) or junk would only die inside LION's task with an opaque reason.
+    // The strategy switch is validated against what this rail sends to /jurar/ (lib/juro) — junk
+    // would only die inside LION's task with an opaque reason.
     const strategyOverride = String(raw?.bidStrategyOverride ?? "").trim();
     if (strategyOverride && !juroLionStrategyAccepted(strategyOverride)) {
-      return bad("bid_strategy_invalid — LION jurar takes lowest cost / bid cap / min ROAS only");
+      return bad("bid_strategy_invalid — LION jurar takes lowest cost / bid cap / cost cap / min ROAS only");
     }
     // Conversion source: a pick LION would refuse is named here, before anything is queued (the
     // shot checks it again against the source's name as LION reads it at fire time).

@@ -185,12 +185,13 @@ test("WW → worldwide group minus TW/SG (owner rule), declarations pair rides s
 
 // ---- juroLionStrategyAccepted: the strategies LION's /jurar/ takes as bid_strategy ----------
 
-test("LION jurar takes lowest / bid cap / min ROAS — COST_CAP and junk are refused", () => {
+test("LION jurar takes lowest / bid cap / cost cap / min ROAS — junk is refused", () => {
   assert.equal(juroLionStrategyAccepted("LOWEST_COST_WITHOUT_CAP"), true);
   assert.equal(juroLionStrategyAccepted("LOWEST_COST_WITH_BID_CAP"), true);
   assert.equal(juroLionStrategyAccepted("LOWEST_COST_WITH_MIN_ROAS"), true);
-  // Documented for the bid endpoints, NOT for jurar (partner docs 09-08) — never on this wire.
-  assert.equal(juroLionStrategyAccepted("COST_CAP"), false);
+  // The partner's own Juro Weapon form offers Cost Cap and LION carries JURO-born COST_CAP
+  // campaigns (both seen 11.12) — the rail takes it since then.
+  assert.equal(juroLionStrategyAccepted("COST_CAP"), true);
   assert.equal(juroLionStrategyAccepted(""), false);
   assert.equal(juroLionStrategyAccepted("lowest_cost_with_bid_cap"), false);
 });
@@ -198,6 +199,7 @@ test("LION jurar takes lowest / bid cap / min ROAS — COST_CAP and junk are ref
 // ---- juroBidPlan: the copy's effective strategy + which bid rides (per-row switch, 09-08) ----
 
 const CAP = "LOWEST_COST_WITH_BID_CAP";
+const COST = "COST_CAP";
 const ROAS = "LOWEST_COST_WITH_MIN_ROAS";
 const LOWEST = "LOWEST_COST_WITHOUT_CAP";
 
@@ -278,17 +280,61 @@ test("switched to lowest cost rides an EXPLICIT strategy on the wire; a typed bi
   assert.match((refused as { refusal: string }).refusal, /switched to lowest cost.*clear the Bid/);
 });
 
-test("a COST_CAP source (unswitched) is refused — LION's jurar has no cost cap (audit 09-09)", () => {
-  const refused = juroBidPlan({ sourceStrategy: "COST_CAP", override: "", typedBid: 0.5, sourceBid: 0.5 });
-  assert.match((refused as { refusal: string }).refusal, /COST_CAP.*switch/);
-  // switching such a source to bid cap is the way out
-  const switched = juroBidPlan({ sourceStrategy: "COST_CAP", override: CAP, typedBid: 0.5, sourceBid: 0.5 });
-  assert.equal("refusal" in switched, false);
+// Buyer report 11.12: nine JURO copies of a COST_CAP source ($0,20) were refused by the launcher
+// itself ("LION's jurar takes lowest cost / bid cap / min ROAS only") while the partner's Juro
+// Weapon form launches cost cap — the copy now rides the source's own strategy and bid.
+test("a COST_CAP source rides as COST_CAP — the typed bid wins, else the source's own", () => {
+  assert.deepEqual(juroBidPlan({ sourceStrategy: COST, override: "", typedBid: null, sourceBid: 0.2 }), {
+    strategy: COST,
+    switched: false,
+    kind: "cap",
+    human: 0.2,
+    wireStrategy: COST,
+  });
+  assert.deepEqual(juroBidPlan({ sourceStrategy: COST, override: "", typedBid: 0.25, sourceBid: 0.2 }), {
+    strategy: COST,
+    switched: false,
+    kind: "cap",
+    human: 0.25,
+    wireStrategy: COST,
+  });
+  const unreadable = juroBidPlan({ sourceStrategy: COST, override: "", typedBid: null, sourceBid: null });
+  assert.match((unreadable as { refusal: string }).refusal, /source bid unreadable.*type a Bid/);
+});
+
+test("bid cap ↔ cost cap is a switch like any other — it needs a typed bid", () => {
+  const refused = juroBidPlan({ sourceStrategy: CAP, override: COST, typedBid: null, sourceBid: 0.4 });
+  assert.match((refused as { refusal: string }).refusal, /switched to COST_CAP.*type a Bid/);
+  assert.deepEqual(juroBidPlan({ sourceStrategy: CAP, override: COST, typedBid: 0.3, sourceBid: 0.4 }), {
+    strategy: COST,
+    switched: true,
+    kind: "cap",
+    human: 0.3,
+    wireStrategy: COST,
+  });
+  assert.deepEqual(juroBidPlan({ sourceStrategy: COST, override: CAP, typedBid: 0.5, sourceBid: 0.2 }), {
+    strategy: CAP,
+    switched: true,
+    kind: "cap",
+    human: 0.5,
+    wireStrategy: CAP,
+  });
+  // …and off cost cap to lowest cost: the explicit strategy on the wire, no bid.
+  assert.deepEqual(juroBidPlan({ sourceStrategy: COST, override: LOWEST, typedBid: null, sourceBid: 0.2 }), {
+    strategy: LOWEST,
+    switched: true,
+    kind: "none",
+    human: null,
+    wireStrategy: LOWEST,
+  });
+});
+
+test("a cost-cap copy keeps the team's CONTENT_VIEW pairing (only min ROAS optimizes PURCHASE)", () => {
+  assert.equal(juroConversionEvent(COST), "CONTENT_VIEW");
 });
 
 test("the plan's bid kind agrees with lib/types bidKind for every strategy", () => {
-  // COST_CAP is refused up front on this rail (LION's jurar has no cost cap) — pinned above.
-  for (const s of [LOWEST, CAP, ROAS, "", "SOME_EXOTIC_STRATEGY"]) {
+  for (const s of [LOWEST, CAP, COST, ROAS, "", "SOME_EXOTIC_STRATEGY"]) {
     const plan = juroBidPlan({ sourceStrategy: s, override: "", typedBid: null, sourceBid: 1 });
     assert.equal((plan as { kind: string }).kind, bidKind(s), s);
   }

@@ -393,9 +393,10 @@ export function HsCloneBoard({
   const rowStrategy = (r: Row): string => r.bidStrategy || r.info?.bidStrategy || "";
   const rowSwitched = (r: Row): boolean =>
     r.info !== null && Boolean(r.bidStrategy) && r.bidStrategy !== r.info.bidStrategy;
-  /** Strategies pickable on the current rail — LION's jurar documents no COST_CAP; duplicate v2
-   *  and the token rails take all four (a source born with an exotic strategy still shows as the
-   *  "exotic" option, pickable back = unswitched). */
+  /** Strategies pickable on the current rail — all four on every rail since 11.12, when cost cap
+   *  joined LION's JURO (lib/juro); the JURO list stays its own so the two cannot drift apart (a
+   *  source born with an exotic strategy still shows as the "exotic" option, pickable back =
+   *  unswitched). */
   const strategyOptions =
     effDupChannel === "juro" ? BID_STRATEGIES.filter((o) => juroLionStrategyAccepted(o.value)) : BID_STRATEGIES;
   // ---- conversion source (partner field, 11.12 — lib/hs-conversion-source) ----
@@ -974,9 +975,10 @@ export function HsCloneBoard({
     r.info?.bid != null && r.bid.trim() === r.info.bid.toFixed(2).replace(".", ",");
   const currencyBidMissing = validRows.filter((r) => rowCurrencyGap(r) !== null && (!r.bid.trim() || bidIsSourcePrefill(r))).length;
   const currencyRetype = validRows.filter((r) => rowCurrencyGap(r) !== null && r.bid.trim() && !bidIsSourcePrefill(r)).length;
-  /** A strategy picked on another rail that THIS rail can't take (LION's jurar has no cost cap)
-   *  — the select keeps it visible as the "exotic" option, so the fire must block instead of the
-   *  whole wave dying on bid_strategy_invalid (audit 09-09). */
+  /** A strategy picked on another rail that THIS rail can't take (none today: LION's JURO takes
+   *  the whole list since 11.12 — the belt stays for a strategy added to the list later) — the
+   *  select keeps it visible as the "exotic" option, so the fire must block instead of the whole
+   *  wave dying on bid_strategy_invalid (audit 09-09). */
   const strategyUnsupported =
     effDupChannel === "juro" ? validRows.filter((r) => rowSwitched(r) && !juroLionStrategyAccepted(r.bidStrategy)).length : 0;
   /** Rows whose conversion-source pick LION would refuse on this rail — the fire blocks and the
@@ -1813,7 +1815,7 @@ export function HsCloneBoard({
               {strategyUnsupported > 0 ? (
                 <p className="animate-pop-in text-center text-[11px] font-semibold leading-relaxed text-warn">
                   {strategyUnsupported} row{strategyUnsupported === 1 ? " is" : "s are"} switched to a strategy LION&apos;s
-                  JURO can&apos;t take (no cost cap there) — pick bid cap / min ROAS / lowest cost on{" "}
+                  JURO can&apos;t take — pick lowest cost / bid cap / cost cap / min ROAS on{" "}
                   {strategyUnsupported === 1 ? "that row" : "those rows"}.
                 </p>
               ) : null}

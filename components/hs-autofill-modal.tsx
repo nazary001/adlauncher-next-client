@@ -59,7 +59,7 @@ export function HsAutofillModal({
   rows: HsAutofillSeedRow[];
   /** The wave profile's FB locales (value = locale id). Empty = no profile picked yet. */
   localeOptions: Option[];
-  /** Strategies the current rail takes (LION's jurar has no cost cap). */
+  /** Strategies the current rail takes. */
   strategyOptions: Option[];
   /** The rail cannot change geo (TOOL) — the reason; null = targeting may be set. */
   geoLocked: string | null;
