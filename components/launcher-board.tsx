@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Campaign, FileItem } from "@/lib/types";
-import { bidKind, firstMedia, fullName, isLaunchable, makeCampaign, moEnsureSocMark, todayPrefixDDMM, pinNamePrefix } from "@/lib/types";
+import { bidKind, firstMedia, fullName, isLaunchable, makeCampaign, moEnsureSocMark, todayPrefixDDMM, pinNamePrefix, withNameDay } from "@/lib/types";
 import { geoSummary } from "@/lib/catalog";
 import { cityGeoLabel } from "@/lib/city-targeting";
 import {
@@ -30,7 +30,9 @@ import { useAutoLandings } from "./use-auto-landings";
 import { useSigners } from "./use-signers";
 import { hsTokensAllDown, useHsTokenStatus } from "./hs-token-status";
 import { type AdAccountOption, defaultPixelFor, useAdAccounts } from "./use-adaccounts";
-import { type AcctLimits, acctIdKey, useAcctLimits } from "./use-acct-limit";
+import { type AcctLimits, ScheduledLimits, acctIdKey, useAcctLimits } from "./use-acct-limit";
+import { useSchedule } from "./schedule-picker";
+import { scheduledLoad } from "@/lib/launch-schedule";
 import { useHs } from "./use-hs";
 import { LaunchRail } from "./launch-rail";
 import { type ToolSessionOption, useToolReady } from "./use-tool-ready";
@@ -619,6 +621,13 @@ function LauncherInner({ user, initialPartner }: { user?: SessionUser; initialPa
   // gate does. launchBusy greys the rail button for the visible part of the wave.
   const launchGate = useRef(makeGate());
   const [launchBusy, setLaunchBusy] = useState(false);
+  // "Schedule launch" (lib/launch-schedule): the bay's switch + day + time. On → the wave below is
+  // handed over to be HELD until that moment; the server starts it by itself, tab open or not.
+  const schedule = useSchedule();
+  // The moment the wave just handed over was scheduled for (null = launched at once), and whether
+  // the cards held back at that click were held by launches already scheduled around it.
+  const [justScheduledAt, setJustScheduledAt] = useState<number | null>(null);
+  const [heldScheduled, setHeldScheduled] = useState(false);
 
   async function launch() {
     if (!launchGate.current.enter()) return; // double-click — the first call owns this wave
@@ -657,6 +666,11 @@ function LauncherInner({ user, initialPartner }: { user?: SessionUser; initialPa
     const opts = { ...launchReadyOpts(partner), citiesAllowed: TEAM.cityTargeting && (hsToolActive || graphToolActive) };
     const launchable = campaigns.filter((c) => isLaunchable(c, opts));
     if (launchable.length === 0) return;
+    // Scheduled? The moment is re-read against the clock at THIS click: a tab left open past its
+    // own schedule must not hand over a time that is gone (the picker then says so).
+    const when = schedule.resolve();
+    if ("problem" in when) return;
+    const at = when.at;
 
     // Account launch limit (5 campaigns / 15 min, all users & channels): send only what fits each
     // account's remaining capacity, measured against a picture fetched AT THIS CLICK — never the
@@ -668,6 +682,14 @@ function LauncherInner({ user, initialPartner }: { user?: SessionUser; initialPa
     // still races past.
     const fresh = await limits.fetchFresh(); // null on a blip → the cached view gates instead
     const serverCountOf = (k: string): number => {
+      // A SCHEDULED wave is measured at its own moment: against what is already scheduled around it
+      // (and the open window / the jobs due soon, when it falls that close) — an account whose
+      // window is full right now is no obstacle to a launch set for tomorrow.
+      if (at != null) {
+        return fresh
+          ? scheduledLoad(fresh, k, at, Date.now() + fresh.skew, limits.windowMs)
+          : limits.scheduledLoadFor(k, at);
+      }
       if (!fresh) return Math.max(0, limits.countFor(k) - limits.pendingFor(k));
       const a = fresh.accounts[k];
       const live = a && a.resetAt > Date.now() + fresh.skew ? a.count : 0;
@@ -687,6 +709,8 @@ function LauncherInner({ user, initialPartner }: { user?: SessionUser; initialPa
     };
     let held = 0;
     const showHeld = (n: number) => {
+      setHeldScheduled(at != null);
+      setJustScheduledAt(at);
       setHeldBack(n);
       if (heldTimer.current) window.clearTimeout(heldTimer.current);
       if (n > 0) heldTimer.current = window.setTimeout(() => setHeldBack(0), 8000);
@@ -706,7 +730,9 @@ function LauncherInner({ user, initialPartner }: { user?: SessionUser; initialPa
           : hsChannel === "token" && hs.tokenLaunch
             ? "token"
             : "lion";
-      const ddmm = todaySaoPauloDDMM();
+      // The drawer row reads like the campaign the server will create — dated with LION's (São
+      // Paulo) day of the moment it is created, which for a scheduled wave is its own day.
+      const ddmm = todaySaoPauloDDMM(at != null ? new Date(at) : new Date());
       let sent = 0;
       for (const c of launchable) {
         const media = c.files.filter((f) => f.kind === "video" || f.kind === "image");
@@ -725,6 +751,7 @@ function LauncherInner({ user, initialPartner }: { user?: SessionUser; initialPa
           geo: cityGeoLabel(c.countries, c.cities, c.cityRadius, geoSummary(c.countries)),
           budget: c.budget,
           channel,
+          ...(at != null ? { at } : {}),
         });
         noteSent(c.account);
         sent++;
@@ -737,7 +764,7 @@ function LauncherInner({ user, initialPartner }: { user?: SessionUser; initialPa
       // close it early.
       if (sent > 0) hsTasks.setOpen(true);
       if (queuedTimer.current) window.clearTimeout(queuedTimer.current);
-      queuedTimer.current = window.setTimeout(() => setJustQueued(0), 3500);
+      queuedTimer.current = window.setTimeout(() => setJustQueued(0), at != null ? 8000 : 3500);
       return;
     }
 
@@ -746,7 +773,9 @@ function LauncherInner({ user, initialPartner }: { user?: SessionUser; initialPa
     const nextReserved = reserved ? new Set(reserved) : null;
     const launched = new Set<string>();
     const launchApi = poolApi; // snapshot — the async wave keeps writing to ITS pool's key
-    for (const c of launchable) {
+    for (const card of launchable) {
+      // A scheduled launch is named for the day it will be born on (the `[DD/MM]` of its prefix).
+      const c = withNameDay(card, at);
       const media = firstMedia(c);
       if (!media) continue;
       if (!fitsAcct(c.account)) {
@@ -790,6 +819,7 @@ function LauncherInner({ user, initialPartner }: { user?: SessionUser; initialPa
         gcm: partner.vcLaunch ? (() => { const d = vcDestination(c.landing); return d.ok ? d.lpId : ""; })() : c.gcm,
         geo: cityGeoLabel(c.countries, c.cities, c.cityRadius, geoSummary(c.countries)),
         budget: c.budget,
+        ...(at != null ? { at } : {}),
       });
       noteSent(c.account);
       launched.add(c.id);
@@ -806,7 +836,7 @@ function LauncherInner({ user, initialPartner }: { user?: SessionUser; initialPa
     setJustQueued(launched.size);
     showHeld(held);
     if (queuedTimer.current) window.clearTimeout(queuedTimer.current);
-    queuedTimer.current = window.setTimeout(() => setJustQueued(0), 3500);
+    queuedTimer.current = window.setTimeout(() => setJustQueued(0), at != null ? 8000 : 3500);
   }
 
   // Stable identity (useCallback): every card handler derives from mutate, and the cards are
@@ -1097,6 +1127,9 @@ function LauncherInner({ user, initialPartner }: { user?: SessionUser; initialPa
             </div>
           </div>
         ) : null}
+        {/* Scheduling on → the cards and the bay read the limit picture of the PICKED moment (an
+            account full right now is free for a launch set for tomorrow). */}
+        <ScheduledLimits at={schedule.problem ? null : schedule.at}>
         <div className="mx-auto grid w-full max-w-[1440px] items-start gap-6 px-4 pb-24 pt-6 sm:px-6 lg:grid-cols-[minmax(0,1fr)_330px]">
           <section className="flex min-w-0 flex-col gap-4">
             <div className="flex flex-wrap items-center gap-2">
@@ -1292,8 +1325,12 @@ function LauncherInner({ user, initialPartner }: { user?: SessionUser; initialPa
             onJump={jumpTo}
             onPreview={() => setPreviewed(true)}
             onLaunch={launch}
+            schedule={schedule}
+            justScheduledAt={justScheduledAt}
+            heldScheduled={heldScheduled}
           />
         </div>
+        </ScheduledLimits>
       </main>
 
       <CopySettingsModal

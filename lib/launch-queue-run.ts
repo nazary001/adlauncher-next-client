@@ -58,6 +58,7 @@ import {
   type RunReply,
 } from "@/lib/launch-queue-types";
 import { type LaneDeps, crashedOutcome, reconcileOpenRows, runLane } from "@/lib/launch-queue";
+import { redatedForNow } from "@/lib/launch-schedule";
 import {
   type NewJob,
   acquireLane as storeAcquireLane,
@@ -71,8 +72,10 @@ import {
   finishJob,
   insertJob,
   lanesNeedingPump,
+  launchScheduledNow,
   markJobBegan,
   peekQueued,
+  pullFollowUps,
   readBeacon,
   reapExpiredJobs,
   releaseLane as storeReleaseLane,
@@ -524,6 +527,9 @@ export async function acceptEnqueue(session: Session, input: EnqueueInput, origi
   const partner = SCOPE_PARTNER[scope];
   const lane = laneOf(scope, owner);
   const now = Date.now();
+  // A SCHEDULED wave (lib/launch-schedule): every job is held until `at` — queued like any other,
+  // but claimable only once that moment has passed (the every-minute sweep then starts the lane).
+  const schedAt = typeof input.at === "number" ? input.at : null;
 
   let existing: Set<string>;
   try {
@@ -546,7 +552,7 @@ export async function acceptEnqueue(session: Session, input: EnqueueInput, origi
     // crash before the insert re-stamps the SAME task id on the re-send (idempotent). A job is only
     // accepted WITH its row: a stamp the store refused (a task id that is another buyer's row, or a
     // store blip) fails that job here — a job without a row would run invisibly.
-    const stamped = await upsertTaskRow(owner, j.taskId, queuedRow({ kind: j.kind, partner, row: j.row, queued_at: now }));
+    const stamped = await upsertTaskRow(owner, j.taskId, queuedRow({ kind: j.kind, partner, row: j.row, queued_at: now, sched_at: schedAt }));
     if (!stamped.ok) {
       failed.push({ taskId: j.taskId, error: stamped.reason === "forbidden" ? "task_id_in_use" : `not_accepted: ${stamped.detail ?? stamped.reason}` });
       continue;
@@ -567,6 +573,7 @@ export async function acceptEnqueue(session: Session, input: EnqueueInput, origi
       row: j.row,
       seq: now * 1000 + i,
       queued_at: now,
+      ...(schedAt != null ? { not_before: schedAt, sched_at: schedAt } : {}),
     };
     try {
       await insertJob(job); // "inserted" | "duplicate" — a duplicate lost a race with the same request = accepted
@@ -590,7 +597,9 @@ export async function retryJobs(session: Session, taskIds: string[]): Promise<{ 
   const lanes = new Set<string>();
   for (const job of jobs) {
     lanes.add(job.lane);
-    await upsertTaskRow(owner, job.job_id, queuedRow({ kind: job.kind, partner: job.partner, row: job.row, queued_at: job.queued_at, row_extra: job.row_extra ?? null }));
+    // A scheduled job that was canceled keeps its moment: re-queued before it, it waits for it again
+    // (and its row says so); after it, it is simply due.
+    await upsertTaskRow(owner, job.job_id, queuedRow({ kind: job.kind, partner: job.partner, row: job.row, queued_at: job.queued_at, row_extra: job.row_extra ?? null, sched_at: job.sched_at ?? null }));
     if (hasFollowUp(job.kind) && job.group) {
       const reopened = await reopenJob(`fol-${job.group}`, now + FOLLOW_DEFER_MS).catch((e) => {
         log(`follow-up of ${job.group} could not be re-opened: ${errMsg(e)}`);
@@ -631,6 +640,9 @@ export async function acceptServerJobs(
   group: string,
   jobs: ServerJobInput[],
   follow?: { kind: QueueKind; body: Record<string, unknown> },
+  /** `at` = the wave is SCHEDULED: its shots are held until that moment (lib/launch-schedule) and
+   *  its follow-up sleeps until just after it. */
+  opts: { at?: number | null } = {},
 ): Promise<ServerAcceptResult> {
   if (!storeConfigured()) return { ok: false, error: "queue_store_not_configured", status: 503 };
   const foreign = jobs.find((j) => !teamAllowsJob(scope, j.kind));
@@ -638,6 +650,7 @@ export async function acceptServerJobs(
   const partner = SCOPE_PARTNER[scope];
   const lane = laneOf(scope, owner.username);
   const now = Date.now();
+  const schedAt = typeof opts.at === "number" ? opts.at : null;
   let existing: Set<string>;
   try {
     existing = await existingJobIds(jobs.map((j) => j.taskId));
@@ -653,7 +666,7 @@ export async function acceptServerJobs(
       continue;
     }
     const row: JobRow = { ...j.row, gcm: hsKindTag(j.kind) ?? j.row.gcm };
-    const stamped = await upsertTaskRow(owner.username, j.taskId, queuedRow({ kind: j.kind, partner, row, queued_at: now, row_extra: j.rowExtra ?? null }));
+    const stamped = await upsertTaskRow(owner.username, j.taskId, queuedRow({ kind: j.kind, partner, row, queued_at: now, row_extra: j.rowExtra ?? null, sched_at: schedAt }));
     if (!stamped.ok) {
       failed.push({ taskId: j.taskId, error: stamped.reason === "forbidden" ? "task_id_in_use" : `not_accepted: ${stamped.detail ?? stamped.reason}` });
       continue;
@@ -676,7 +689,8 @@ export async function acceptServerJobs(
       queued_at: now,
       group,
       idempotent: false,
-      not_before: null,
+      not_before: schedAt,
+      sched_at: schedAt,
       row_extra: j.rowExtra ?? null,
     };
     try {
@@ -689,7 +703,7 @@ export async function acceptServerJobs(
   }
   const lanes: string[] = accepted.length > 0 ? [lane] : [];
   if (follow && accepted.length > 0) {
-    const spec: FollowUpSpec = { jobId: `fol-${group}`, scope, kind: follow.kind, group, body: follow.body, notBefore: now + FOLLOW_DEFER_MS };
+    const spec: FollowUpSpec = { jobId: `fol-${group}`, scope, kind: follow.kind, group, body: follow.body, notBefore: Math.max(now, schedAt ?? 0) + FOLLOW_DEFER_MS };
     const followLane = await enqueueFollowUp({ owner: owner.username, role: owner.role, sub: owner.sub }, spec, now, log);
     if (followLane) lanes.push(followLane);
   }
@@ -709,6 +723,41 @@ export async function cancelJobs(
     await upsertTaskRow(owner, job.job_id, canceledRow({ partner: job.partner }, now));
   }
   return { taskIds: jobs.map((j) => j.job_id), lanes: [...new Set(jobs.map((j) => j.lane))] };
+}
+
+/**
+ * "Launch now" on the owner's SCHEDULED jobs that still wait (listed ids): the hold is lifted, each
+ * row loses its "scheduled for" mark, and a wave's follow-up that was sleeping until the scheduled
+ * moment is brought forward. Returns the ids actually sent on their way and the lanes to pump.
+ */
+export async function launchNowJobs(session: Session, taskIds: string[]): Promise<{ taskIds: string[]; lanes: string[] }> {
+  const owner = String(session.username);
+  const now = Date.now();
+  // A launch named for the day it was scheduled on is born TODAY now: the day in its name moves
+  // with it (lib/launch-schedule redatedForNow), in the same write that lifts the hold.
+  const renamed = new Map<string, string>();
+  const jobs = await launchScheduledNow(owner, taskIds, now, (job) => {
+    const next = redatedForNow(job, Number(job.sched_at), now);
+    if (next && typeof next.row.name === "string" && next.row.name) renamed.set(job.job_id, next.row.name);
+    return next;
+  });
+  const lanes = new Set<string>();
+  for (const job of jobs) {
+    lanes.add(job.lane);
+    const name = renamed.get(job.job_id);
+    // Only a row that is still open: the pump may claim the job the instant the hold is lifted, and
+    // its own row writes must never be overwritten by this one.
+    await patchOpenTaskRow(job.job_id, { srv: 1, partner: job.partner, scheduled_at: null, ...(name ? { name } : {}) }).catch(() => false);
+  }
+  const groups = jobs.map((j) => j.group ?? "").filter(Boolean);
+  if (groups.length > 0) {
+    const followLanes = await pullFollowUps(groups, now + FOLLOW_DEFER_MS).catch((e) => {
+      log(`follow-ups of ${groups.length} wave(s) could not be brought forward: ${errMsg(e)}`);
+      return [] as string[];
+    });
+    void followLanes; // not due for another FOLLOW_DEFER_MS — the sweep starts their lane then
+  }
+  return { taskIds: jobs.map((j) => j.job_id), lanes: [...lanes] };
 }
 
 /** The cron's sweep: reap dead leases (write the interrupted row only OVER a still-open row), kick

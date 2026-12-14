@@ -1,7 +1,7 @@
 import { NextResponse, after } from "next/server";
 import { sessionFromCookieHeader } from "@/lib/session";
 import { QUEUE_SCOPES, type QueueActionResponse, type QueueEnqueueResponse, type QueueScope, parseEnqueue } from "@/lib/launch-queue-types";
-import { acceptEnqueue, cancelJobs, pumpLane, retryJobs, selfOrigin } from "@/lib/launch-queue-run";
+import { acceptEnqueue, cancelJobs, launchNowJobs, pumpLane, retryJobs, selfOrigin } from "@/lib/launch-queue-run";
 import { teamAllowsJob } from "@/lib/team";
 
 export const runtime = "nodejs";
@@ -28,8 +28,11 @@ function validateIds(raw: unknown): string[] | null {
 /**
  * POST /api/launch-queue — the browser hands a wave over here (components/launch-queue-client.ts):
  *   • "enqueue" (default): parse → accept (rows stamped, jobs inserted) → after(pumpLane) → answer.
+ *     A SCHEDULED wave (`scheduled` + `at`, lib/launch-schedule) is accepted the same way and held
+ *     until its moment — the pump finds nothing due and the every-minute sweep starts it then.
  *   • "retry": re-queue the caller's retryable jobs → after(pumpLane) per touched lane → answer.
  *   • "cancel": cancel the caller's queued jobs (listed, or a whole scope) → answer (no pump).
+ *   • "now": send the caller's scheduled, still waiting jobs on their way at once → after(pumpLane).
  * Session-gated inline (defense in depth, like the other data routes). JSON only, never cached.
  */
 export async function POST(req: Request): Promise<NextResponse> {
@@ -50,11 +53,17 @@ export async function POST(req: Request): Promise<NextResponse> {
   const action = typeof body.action === "string" ? body.action : "enqueue";
   const origin = selfOrigin(req);
 
-  if (action === "retry" || action === "cancel") {
+  if (action === "retry" || action === "cancel" || action === "now") {
     const ids = validateIds(body.taskIds);
     if (ids === null) return NextResponse.json({ ok: false, error: "bad_task_ids" } as QueueActionResponse, { status: 400, headers: noStore });
     const scope = QUEUE_SCOPES.includes(body.scope as QueueScope) ? (body.scope as QueueScope) : undefined;
     try {
+      if (action === "now") {
+        if (ids.length === 0) return NextResponse.json({ ok: false, error: "no_task_ids" } as QueueActionResponse, { status: 400, headers: noStore });
+        const { taskIds, lanes } = await launchNowJobs(session, ids);
+        for (const lane of lanes) after(() => pumpLane(lane, { origin, startedAt }));
+        return NextResponse.json({ ok: true, taskIds } as QueueActionResponse, { headers: noStore });
+      }
       if (action === "retry") {
         if (ids.length === 0) return NextResponse.json({ ok: false, error: "no_task_ids" } as QueueActionResponse, { status: 400, headers: noStore });
         const { taskIds, lanes } = await retryJobs(session, ids);
@@ -71,7 +80,7 @@ export async function POST(req: Request): Promise<NextResponse> {
   }
 
   // enqueue (default)
-  const parsed = parseEnqueue(body);
+  const parsed = parseEnqueue(body, startedAt);
   if (!parsed.ok) return NextResponse.json({ ok: false, error: parsed.error } as QueueEnqueueResponse, { status: 400, headers: noStore });
   // The team gate of the queue (lib/team): a queued launch never passes proxy.ts — the pump calls its
   // handler in-process — so a rail or channel this team's launcher does not have is refused HERE,

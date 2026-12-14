@@ -27,8 +27,10 @@ import { STALE_MS, ownerHue } from "@/lib/task-view";
 import { TT_FOLLOW_MAX_MS } from "@/lib/launch-queue-types";
 import { usePathname } from "next/navigation";
 import { TIKTOK_ENABLED } from "@/lib/partners";
-import { cancelQueued, retryQueued } from "./launch-queue-client";
-import { AlertIcon, CheckIcon, CopyIcon, RetryIcon, RocketIcon, TikTokMark, XIcon } from "./icons";
+import { cancelQueued, launchNowQueued, retryQueued } from "./launch-queue-client";
+import { AlertIcon, CalendarIcon, CheckIcon, CopyIcon, RetryIcon, RocketIcon, TikTokMark, XIcon } from "./icons";
+import { isHeldForSchedule } from "@/lib/task-view";
+import { scheduleIn, scheduleWhen } from "@/lib/launch-schedule";
 
 // ---------- model ----------
 
@@ -59,6 +61,8 @@ export type TiktokTask = {
   campaignId?: string;
   error?: string;
   queuedAt: number;
+  /** A SCHEDULED shot (lib/launch-schedule): the moment the server holds the job until. */
+  scheduledAt?: number;
   startedAt?: number;
   finishedAt?: number;
   /** Server-side updatedAt (ms) of the Strapi row — the liveness signal behind `stale` AND the
@@ -92,6 +96,8 @@ type TiktokRemoteRow = {
   bid: string | null;
   error: string | null;
   queued_at: number | null;
+  /** The moment a scheduled shot is held until (absent on a server from before scheduling). */
+  scheduled_at?: number | null;
   started_at: number | null;
   finished_at: number | null;
   updated_ms: number | null;
@@ -167,6 +173,7 @@ function fromRemote(r: TiktokRemoteRow): TiktokTask {
     campaignId: r.campaignId || undefined,
     error: r.error || undefined,
     queuedAt: n(r.queued_at) ?? Date.now(),
+    scheduledAt: n(r.scheduled_at) || undefined,
     startedAt: n(r.started_at),
     finishedAt: n(r.finished_at),
     updatedMs: n(r.updated_ms),
@@ -248,11 +255,13 @@ const isBuilding = (t: TiktokTask, estServerNow: number) => isSent(t) && estServ
 /** A sent row past the finisher's window — nobody asks LION about it any more. */
 const isUnconfirmed = (t: TiktokTask, estServerNow: number) => isSent(t) && estServerNow - sentAt(t) >= FINISH_WINDOW_MS;
 
-type Bucket = "active" | "done" | "failed";
+type Bucket = "active" | "scheduled" | "done" | "failed";
 
 /** Which tab a row lives under. ONE predicate for the counts, the tabs and the list, so the header
- *  can never contradict the drawer — and the three buckets always add up to "All". */
+ *  can never contradict the drawer — and the buckets always add up to "All". A shot the server
+ *  holds for its scheduled moment is "scheduled", not active: nothing is happening to it yet. */
 function bucketOf(t: TiktokTask, lastWriteByOwner: ReadonlyMap<string, number>, estServerNow: number): Bucket {
+  if (isHeldForSchedule(t, estServerNow)) return "scheduled";
   if (t.status === "error" || t.status === "interrupted" || isStaleRow(t, lastWriteByOwner, estServerNow)) return "failed";
   if (t.status === "done") return isBuilding(t, estServerNow) ? "active" : "done";
   return "active";
@@ -329,7 +338,7 @@ export type TiktokTaskManagerValue = {
   tasks: TiktokTask[];
   /** active = running/queued rows + sent rows LION is still building (< 10 min); done = everything
    *  else that is done; failed = error / interrupted / stalled. running drives the elapsed ticker. */
-  counts: { active: number; done: number; failed: number; running: number; total: number };
+  counts: { active: number; done: number; failed: number; running: number; total: number; scheduled: number };
   /** Current user — labels owners in the shared view and gates own-only finishing. */
   me: string | null;
   open: boolean;
@@ -345,6 +354,10 @@ export type TiktokTaskManagerValue = {
   retryTask: (id: string) => Promise<void>;
   /** Cancel one of my still-queued server rows before its lane reaches it. */
   cancelTask: (id: string) => Promise<void>;
+  /** Send one of my SCHEDULED shots on its way at once, ahead of its time. */
+  launchNowTask: (id: string) => Promise<void>;
+  /** Cancel every one of my scheduled shots that still waits for its moment. */
+  cancelScheduled: () => Promise<void>;
 };
 
 const Ctx = createContext<TiktokTaskManagerValue | null>(null);
@@ -456,7 +469,13 @@ export function TiktokTaskManagerProvider({
     const QUEUE_LIFE_MS = 6 * 60 * 60_000;
     const moving = (t: TiktokTask) => {
       const estNow = Date.now() + skewRef.current;
-      if (t.status === "running" || t.status === "queued") return estNow - (t.startedAt ?? t.queuedAt) < (t.srv ? QUEUE_LIFE_MS : PUMP_LIFE_MS);
+      if (t.status === "running" || t.status === "queued") {
+        // A shot held for its scheduled moment does not move until then: the tab picks it up again a
+        // minute before, and its lane life counts from that moment — not from the day it was set up.
+        const from = t.startedAt ?? Math.max(t.queuedAt, t.scheduledAt ?? 0);
+        if (from - estNow > 60_000) return false;
+        return estNow - from < (t.srv ? QUEUE_LIFE_MS : PUMP_LIFE_MS);
+      }
       return isSent(t) && !isUnconfirmed(t, estNow);
     };
     const watched = () => onPlatformRef.current || openRef.current || tasksRef.current.some(moving);
@@ -592,15 +611,17 @@ export function TiktokTaskManagerProvider({
     let active = 0,
       done = 0,
       failed = 0,
-      running = 0;
+      running = 0,
+      scheduled = 0;
     for (const t of tasks) {
       const bucket = bucketOf(t, lastWrite, estServerNow);
       if (bucket === "active") active++;
+      else if (bucket === "scheduled") scheduled++;
       else if (bucket === "done") done++;
       else failed++;
       if (bucket === "active" && t.status === "running") running++;
     }
-    return { active, done, failed, running, total: tasks.length };
+    return { active, done, failed, running, total: tasks.length, scheduled };
   }, [tasks, estServerNow]);
 
   // Retry / Cancel are SERVER actions on my queue rows (09.10): a failed shot the server marked
@@ -628,6 +649,30 @@ export function TiktokTaskManagerProvider({
     [loadRemote],
   );
 
+  const launchNowTask = useCallback(
+    async (id: string) => {
+      try {
+        await launchNowQueued([id]);
+      } catch {
+        /* same */
+      }
+      loadRemote();
+    },
+    [loadRemote],
+  );
+  // By id: only MY shots that are still held for their moment.
+  const cancelScheduled = useCallback(async () => {
+    const at = Date.now() + skewRef.current;
+    const ids = tasksRef.current.filter((t) => !!me && t.owner === me && !!t.srv && isHeldForSchedule(t, at)).map((t) => t.id);
+    if (ids.length === 0) return;
+    try {
+      await cancelQueued({ taskIds: ids });
+    } catch {
+      /* same */
+    }
+    loadRemote();
+  }, [me, loadRemote]);
+
   const value: TiktokTaskManagerValue = {
     tasks,
     counts,
@@ -639,6 +684,8 @@ export function TiktokTaskManagerProvider({
     lionStatus,
     retryTask,
     cancelTask,
+    launchNowTask,
+    cancelScheduled,
   };
 
   return (
@@ -691,6 +738,15 @@ export function TiktokTaskManagerButton() {
         >
           {badge}
         </span>
+      ) : counts.scheduled > 0 ? (
+        // Nothing in flight, nothing failed — but shots wait for their scheduled time.
+        <span
+          title={`${counts.scheduled} scheduled`}
+          className="flex h-4 items-center gap-0.5 rounded-full border border-accent/40 px-1 font-mono text-[10px] font-semibold text-[#9db8ff]"
+        >
+          <CalendarIcon className="h-2.5 w-2.5" />
+          {counts.scheduled}
+        </span>
       ) : null}
     </button>
   );
@@ -701,16 +757,19 @@ export function TiktokTaskManagerButton() {
 type Filter = "all" | Bucket;
 
 function TiktokTaskManagerPanel() {
-  const { tasks, counts, me, open, setOpen, refresh, estServerNow, lionStatus, retryTask, cancelTask } = useTiktokTaskManager();
+  const { tasks, counts, me, open, setOpen, refresh, estServerNow, lionStatus, retryTask, cancelTask, launchNowTask, cancelScheduled } = useTiktokTaskManager();
   const [filter, setFilter] = useState<Filter>("all");
   const [mineOnly, setMineOnly] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
+  // The clock behind the rows: fast while something runs (elapsed timers), slow while shots only
+  // wait for their scheduled moment (the "in 2 h 5 min" line), off otherwise.
+  const ticking = counts.running > 0 ? 500 : counts.scheduled > 0 ? 15_000 : 0;
   useEffect(() => {
-    if (!open || counts.running === 0) return;
-    const t = setInterval(() => setNow(Date.now()), 500);
+    if (!open || ticking === 0) return;
+    const t = setInterval(() => setNow(Date.now()), ticking);
     return () => clearInterval(t);
-  }, [open, counts.running]);
+  }, [open, ticking]);
 
   useEffect(() => {
     if (!open) return;
@@ -727,15 +786,22 @@ function TiktokTaskManagerPanel() {
 
   // Same skew-corrected server clock the provider judges counts with — header and list agree.
   const staleOf = (t: TiktokTask) => isStaleRow(t, lastWrite, estServerNow);
-  const inBucket = (t: TiktokTask): boolean => filter === "all" || bucketOf(t, lastWrite, estServerNow) === filter;
+  // The Scheduled tab exists only while something is scheduled; if the last one leaves, fall back to All.
+  const bucket: Filter = filter === "scheduled" && counts.scheduled === 0 ? "all" : filter;
+  const inBucket = (t: TiktokTask): boolean => bucket === "all" || bucketOf(t, lastWrite, estServerNow) === bucket;
 
   const isMineRow = (t: TiktokTask) => !!me && t.owner === me;
   const scoped = mineOnly ? tasks.filter(isMineRow) : tasks;
-  const shown = scoped.filter(inBucket);
+  const picked = scoped.filter(inBucket);
+  // Scheduled reads as a timetable: the soonest first.
+  const shown = bucket === "scheduled" ? picked.slice().sort((a, b) => (a.scheduledAt ?? 0) - (b.scheduledAt ?? 0)) : picked;
+  // My shots that still wait for their moment — the footer's bulk cancel.
+  const scheduledMine = tasks.filter((t) => isMineRow(t) && !!t.srv && isHeldForSchedule(t, estServerNow)).length;
 
   const tabs: { key: Filter; label: string; n: number }[] = [
     { key: "all", label: "All", n: tasks.length },
     { key: "active", label: "Active", n: counts.active },
+    ...(counts.scheduled > 0 ? [{ key: "scheduled" as const, label: "Scheduled", n: counts.scheduled }] : []),
     { key: "done", label: "Done", n: counts.done },
     { key: "failed", label: "Failed", n: counts.failed },
   ];
@@ -778,21 +844,22 @@ function TiktokTaskManagerPanel() {
 
         {/* summary strip */}
         <div className="flex items-center gap-1.5 border-b border-line px-4 py-2.5">
+          {counts.scheduled > 0 ? <Stat label="Scheduled" n={counts.scheduled} tone="text-[#9db8ff]" /> : null}
           <Stat label="Active" n={counts.active} tone="text-[#9db8ff]" />
           <Stat label="Done" n={counts.done} tone="text-launch2" />
           <Stat label="Failed" n={counts.failed} tone="text-danger" />
         </div>
 
         {/* filter tabs + mine toggle */}
-        <div className="flex items-center gap-1 px-3 pt-3">
+        <div className="flex flex-wrap items-center gap-1 px-3 pt-3">
           {tabs.map((tab) => (
             <button
               key={tab.key}
               type="button"
               onClick={() => setFilter(tab.key)}
               className={
-                "flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium transition-colors duration-150 " +
-                (filter === tab.key ? "bg-raise text-ink" : "text-faint hover:text-dim")
+                "flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-colors duration-150 " +
+                (bucket === tab.key ? "bg-raise text-ink" : "text-faint hover:text-dim")
               }
             >
               {tab.label}
@@ -838,8 +905,10 @@ function TiktokTaskManagerPanel() {
                   unconfirmed={isUnconfirmed(t, estServerNow)}
                   live={lionStatus.get(t.id)}
                   now={now}
+                  held={isHeldForSchedule(t, estServerNow)}
                   onRetry={() => void retryTask(t.id)}
                   onCancel={() => void cancelTask(t.id)}
+                  onLaunchNow={() => void launchNowTask(t.id)}
                 />
               ))}
             </div>
@@ -848,9 +917,20 @@ function TiktokTaskManagerPanel() {
 
         {/* footer */}
         <div className="flex items-center gap-2 border-t border-line px-4 py-2.5">
-          <span className="text-[10.5px] leading-relaxed text-faint">
+          <span className="min-w-0 flex-1 text-[10.5px] leading-relaxed text-faint">
             Rows are shared with the team; LION builds the campaigns server-side (1–3 min) — this tab may be closed.
           </span>
+          {scheduledMine > 0 ? (
+            <button
+              type="button"
+              onClick={() => void cancelScheduled()}
+              data-action="cancel-scheduled"
+              className="flex shrink-0 items-center gap-1.5 rounded-md border border-accent/30 px-2 py-1 text-[11.5px] font-medium text-[#9db8ff] transition-colors hover:bg-accent/10"
+            >
+              <XIcon className="h-3.5 w-3.5" />
+              Cancel scheduled ({scheduledMine})
+            </button>
+          ) : null}
         </div>
       </aside>
     </div>
@@ -867,8 +947,10 @@ function TiktokTaskRow({
   unconfirmed,
   live,
   now,
+  held,
   onRetry,
   onCancel,
+  onLaunchNow,
 }: {
   task: TiktokTask;
   mine: boolean;
@@ -877,8 +959,11 @@ function TiktokTaskRow({
   unconfirmed: boolean;
   live: TiktokLionStatus | undefined;
   now: number;
+  /** The server holds this shot for its scheduled moment (isHeldForSchedule). */
+  held: boolean;
   onRetry: () => void;
   onCancel: () => void;
+  onLaunchNow: () => void;
 }) {
   const sent = isSent(t);
   const created = t.status === "done" && !sent;
@@ -891,7 +976,11 @@ function TiktokTaskRow({
   const canCancel = t.status === "queued" && !!t.srv && mine;
   const end = t.finishedAt ?? now;
   const elapsed = t.startedAt ? Math.max(0, end - t.startedAt) : 0;
-  const label = stale ? "The server run stopped before this shot finished — check LION before re-firing" : stageLabel(t);
+  const label = stale
+    ? "The server run stopped before this shot finished — check LION before re-firing"
+    : held && t.scheduledAt != null
+      ? `Scheduled · ${scheduleWhen(t.scheduledAt, now)} · ${scheduleIn(t.scheduledAt, now)}`
+      : stageLabel(t);
   // Sent rows only: what LION says right now (my rows, from the finisher) — or, past the 3 h
   // window, that nobody is asking any more. A queue row young enough is watched by the server's
   // own follow-up job, which writes LION's verdict onto the row itself.
@@ -900,6 +989,7 @@ function TiktokTaskRow({
 
   return (
     <div
+      data-held={held ? "1" : undefined}
       className={
         "animate-row-in rounded-xl border bg-surface2/40 p-3 transition-colors " +
         (error
@@ -910,11 +1000,13 @@ function TiktokTaskRow({
               ? "border-launch/25"
               : sent
                 ? "border-[#25F4EE]/25"
-                : "border-line")
+                : held
+                  ? "border-accent/25"
+                  : "border-line")
       }
     >
       <div className="flex items-start gap-2.5">
-        <TiktokStatusDot status={t.status} stale={stale} sent={sent} building={building} />
+        {held ? <CalendarIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#9db8ff]" /> : <TiktokStatusDot status={t.status} stale={stale} sent={sent} building={building} />}
         <div className="min-w-0 flex-1">
           <p className="truncate text-[12.5px] font-medium text-ink" title={t.name}>
             {t.name || "Untitled campaign"}
@@ -935,7 +1027,18 @@ function TiktokTaskRow({
               stalled
             </span>
           ) : null}
-          <span className="font-mono text-[10.5px] tabular-nums text-faint">{fmtElapsed(elapsed)}</span>
+          {held ? null : <span className="font-mono text-[10.5px] tabular-nums text-faint">{fmtElapsed(elapsed)}</span>}
+          {held && canCancel ? (
+            <button
+              type="button"
+              onClick={onLaunchNow}
+              data-action="launch-now"
+              data-tip="Launch it right now instead of waiting"
+              className="tip rounded-md border border-launch/40 bg-launch/10 px-1.5 py-0.5 text-[10.5px] font-semibold text-launch2 transition-colors hover:bg-launch/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+            >
+              Launch now
+            </button>
+          ) : null}
           {canRetry ? (
             <button
               type="button"
@@ -950,7 +1053,7 @@ function TiktokTaskRow({
             <button
               type="button"
               onClick={onCancel}
-              data-tip="Cancel this queued shot"
+              data-tip={held ? "Cancel this scheduled shot" : "Cancel this queued shot"}
               aria-label="Cancel"
               className="tip rounded-md border border-line px-1.5 py-0.5 text-[10.5px] font-medium text-faint transition-colors hover:border-warn/40 hover:text-warn focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
             >
@@ -965,7 +1068,7 @@ function TiktokTaskRow({
         <span
           className={
             "flex min-w-0 items-center gap-1.5 truncate text-[11px] " +
-            (created ? "text-launch2" : sent ? "text-[#9ff3ef]" : error ? "text-danger" : interrupted || stale ? "text-warn" : "text-dim")
+            (created ? "text-launch2" : sent ? "text-[#9ff3ef]" : error ? "text-danger" : interrupted || stale ? "text-warn" : held ? "text-[#9db8ff]" : "text-dim")
           }
         >
           {error || interrupted || stale ? <AlertIcon className="h-3 w-3 shrink-0" /> : null}

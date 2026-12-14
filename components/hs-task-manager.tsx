@@ -28,14 +28,16 @@ import {
 } from "react";
 import { ensureCreativeUploaded } from "./creative-uploads";
 import { handoffBegin, handoffPatch, useHandoffItems, useHandoffPending } from "./launch-handoff";
-import { cancelQueued, isHandoffUnconfirmed, retryQueued, sendToQueue } from "./launch-queue-client";
+import { cancelQueued, isHandoffUnconfirmed, launchNowQueued, retryQueued, sendToQueue } from "./launch-queue-client";
+import { isHeldForSchedule } from "@/lib/task-view";
+import { scheduleIn, scheduleWhen } from "@/lib/launch-schedule";
 import { UploadingNotice } from "./upload-guard";
 import { type Campaign, type FileItem, bidTag, moneyLabel } from "@/lib/types";
 import { CANCELED_STAGE, type QueueKind } from "@/lib/launch-queue-types";
 import { teamHas } from "@/lib/team";
 import { ACTIVATE_STAGE, doneRowNote, lionWaitLabel } from "@/lib/hs-wait-label";
 import type { SessionUser } from "./user-menu";
-import { AlertIcon, CheckIcon, CopyIcon, RetryIcon, RocketIcon, TasksIcon, XIcon } from "./icons";
+import { AlertIcon, CalendarIcon, CheckIcon, CopyIcon, RetryIcon, RocketIcon, TasksIcon, XIcon } from "./icons";
 
 // The rails this team launches HS on besides LION (lib/team) — the drawer names only the rails its
 // team has, so a LION-only team is not told about a FB token or a TOOL queue it cannot use.
@@ -106,6 +108,8 @@ export type HsTask = {
    *  returned the server's own row yet. Cleared the moment that row arrives. */
   optimisticAt?: number;
   queuedAt: number;
+  /** A SCHEDULED launch (lib/launch-schedule): the moment the server holds the job until. */
+  scheduledAt?: number;
   startedAt?: number;
   submittedAt?: number;
   finishedAt?: number;
@@ -272,6 +276,8 @@ type HsRemoteRow = {
   bid: string | null;
   error: string | null;
   queued_at: number | null;
+  /** The moment a scheduled launch is held until (absent on a server from before scheduling). */
+  scheduled_at?: number | null;
   started_at: number | null;
   finished_at: number | null;
   updated_ms: number | null;
@@ -319,6 +325,7 @@ function fromRemote(r: HsRemoteRow): HsTask {
     srv: !!r.srv,
     retry: !!r.retry,
     queuedAt: r.queued_at ?? Date.now(),
+    scheduledAt: r.scheduled_at || undefined,
     startedAt: r.started_at ?? undefined,
     submittedAt: r.lionTaskId ? (r.started_at ?? r.queued_at ?? undefined) : undefined,
     finishedAt: r.finished_at ?? undefined,
@@ -362,6 +369,9 @@ export type HsEnqueueArgs = {
   budget: string;
   /** Launch rail: "lion" (create weapon, default) or "token" (direct Graph build). */
   channel?: HsLaunchChannel;
+  /** A SCHEDULED launch: the moment (epoch ms) the server holds it until and then starts it by
+   *  itself. Absent = launch at once. */
+  at?: number;
 };
 
 /** A duplicate already submitted to LION (the duplicate POST is instant) — one row per LION task.
@@ -379,7 +389,8 @@ export type HsSubmittedRow = {
 
 type HsTaskManagerValue = {
   tasks: HsTask[];
-  counts: { active: number; done: number; failed: number; running: number; total: number; inFlight: number; onLion: number };
+  /** `scheduled` = launches the server holds for their moment — NOT part of `active`. */
+  counts: { active: number; done: number; failed: number; running: number; total: number; inFlight: number; onLion: number; scheduled: number };
   /** Current user — labels task owners in the shared view and gates own-only actions. */
   me: string | null;
   /** Est. server clock (Date.now()+skew) at the last fetch — for owner-liveness (stale) judging. */
@@ -395,8 +406,12 @@ type HsTaskManagerValue = {
   retryAll: () => void;
   /** Cancel one of my still-queued server rows (status queued && srv). */
   cancel: (id: string) => void;
-  /** Cancel every one of my queued server rows in the HS scope. */
+  /** Cancel every one of my queued server rows in the HS scope (scheduled ones are left alone). */
   cancelAll: () => void;
+  /** Send one of my SCHEDULED rows on its way at once, ahead of its time. */
+  launchNow: (id: string) => void;
+  /** Cancel every one of my scheduled rows that still waits for its moment. */
+  cancelScheduled: () => void;
   /** Owner-only removal of a terminal error/unknown row (wedged-task cleanup). */
   dismiss: (id: string) => void;
   /** Inline failures of a retry/cancel call, keyed by row id (or "hs:retry-all"/"hs:cancel-all"). */
@@ -971,7 +986,7 @@ export function HsTaskManagerProvider({ children, user }: { children: React.Reac
           .filter((c): c is NonNullable<typeof c> => !!c)
           .map((c) => c.url),
       ];
-      handoffBegin([{ id, scope: "hs", label: args.name, sub, sources, account }]);
+      handoffBegin([{ id, scope: "hs", label: args.name, sub, sources, account, scheduledAt: args.at }]);
 
       // One full-bodied async function (never a thin wrapper — Turbopack would const-fold a null
       // return): resolve the uploads (usually already done), build the exact body the route takes
@@ -1006,7 +1021,7 @@ export function HsTaskManagerProvider({ children, user }: { children: React.Reac
           body,
           row: { name: args.name, geo: args.geo, budget: args.budget, ...(bid ? { bid } : {}) },
           account,
-        });
+        }, args.at);
         handoffPatch(id, { phase: "accepted" });
         // Optimistic row so the drawer shows the launch at once. The server stamped its own srv row
         // before answering, so the next poll adopts it; until then this row survives (mergeShared,
@@ -1026,6 +1041,7 @@ export function HsTaskManagerProvider({ children, user }: { children: React.Reac
             retry: false,
             ...(bid ? { bid } : {}),
             queuedAt: now,
+            ...(args.at != null ? { scheduledAt: args.at } : {}),
             optimisticAt: Date.now(),
             local: false,
           };
@@ -1159,6 +1175,22 @@ export function HsTaskManagerProvider({ children, user }: { children: React.Reac
     runQueueAction("hs:cancel-all", () => cancelQueued({ scope: "hs" }));
   }, [runQueueAction]);
 
+  const launchNow = useCallback(
+    (id: string) => {
+      const t = tasksRef.current.find((x) => x.id === id);
+      if (!t || !isMineTask(t) || !t.srv || !isHeldForSchedule(t, Date.now() + skewRef.current)) return;
+      runQueueAction(id, () => launchNowQueued([id]));
+    },
+    [isMineTask, runQueueAction],
+  );
+
+  // By id, never by scope: the scope-wide cancel deliberately skips scheduled jobs.
+  const cancelScheduled = useCallback(() => {
+    const at = Date.now() + skewRef.current;
+    const ids = tasksRef.current.filter((t) => isMineTask(t) && !!t.srv && isHeldForSchedule(t, at)).map((t) => t.id);
+    if (ids.length) runQueueAction("hs:cancel-all", () => cancelQueued({ taskIds: ids }));
+  }, [isMineTask, runQueueAction]);
+
   /** Owner-only removal of a TERMINAL row (error/unknown). Order matters: tombstone the id (an
    *  in-flight shared fetch can't re-add it), drop it from state (heartbeat/poll stop writing it
    *  — THAT is what breaks the delete→resurrect ping-pong, live 08-12), then delete the Strapi
@@ -1186,8 +1218,14 @@ export function HsTaskManagerProvider({ children, user }: { children: React.Reac
       done = 0,
       failed = 0,
       running = 0,
-      onLion = 0;
+      onLion = 0,
+      scheduled = 0;
     for (const t of tasks) {
+      // Held for its scheduled moment: nothing is happening to it yet — its own count, not Active.
+      if (isHeldForSchedule(t, estServerNow)) {
+        scheduled++;
+        continue;
+      }
       // A dead session's non-terminal row is INTERRUPTED, not live — the row already renders it
       // "session offline"; counting it by raw status kept the badge pulsing and Active/On-LION
       // inflated forever (header contradicting the list, review find 08-17). srv rows are never
@@ -1204,7 +1242,7 @@ export function HsTaskManagerProvider({ children, user }: { children: React.Reac
     }
     // inFlight = what still depends on THIS tab: hand-off items not yet with the server (uploading |
     // sending). A server-queued launch no longer holds the page hostage — it is not counted here.
-    return { active, done, failed, running, total: tasks.length, inFlight: handoffPending, onLion };
+    return { active, done, failed, running, total: tasks.length, inFlight: handoffPending, onLion, scheduled };
   }, [tasks, me, estServerNow, handoffPending]);
 
   // The leave-page confirm while a hand-off is pending is owned by <LaunchHandoffHost/> (the one
@@ -1223,6 +1261,8 @@ export function HsTaskManagerProvider({ children, user }: { children: React.Reac
     retryAll,
     cancel,
     cancelAll,
+    launchNow,
+    cancelScheduled,
     dismiss,
     actionErrors,
   };
@@ -1276,6 +1316,15 @@ export function HsTaskManagerButton() {
         >
           {badge}
         </span>
+      ) : counts.scheduled > 0 ? (
+        // Nothing running, nothing failed — but launches wait for their scheduled time.
+        <span
+          title={`${counts.scheduled} scheduled`}
+          className="flex h-4 items-center gap-0.5 rounded-full border border-accent/40 px-1 font-mono text-[10px] font-semibold text-[#9db8ff]"
+        >
+          <CalendarIcon className="h-2.5 w-2.5" />
+          {counts.scheduled}
+        </span>
       ) : null}
     </button>
   );
@@ -1283,7 +1332,7 @@ export function HsTaskManagerButton() {
 
 // ---------- drawer ----------
 
-type Filter = "all" | "active" | "done" | "failed";
+type Filter = "all" | "active" | "scheduled" | "done" | "failed";
 
 function fmtElapsed(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -1307,17 +1356,20 @@ function isStaleHsRow(t: HsTask, me: string | null, estServerNow: number): boole
 }
 
 function HsTaskManagerPanel() {
-  const { tasks, counts, me, estServerNow, open, setOpen, retry, retryAll, cancel, cancelAll, dismiss, actionErrors } =
+  const { tasks, counts, me, estServerNow, open, setOpen, retry, retryAll, cancel, cancelAll, launchNow, cancelScheduled, dismiss, actionErrors } =
     useHsTaskManager();
   const [filter, setFilter] = useState<Filter>("all");
   const [mineOnly, setMineOnly] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
+  // The clock behind the rows: fast while something runs (elapsed timers), slow while launches only
+  // wait for their scheduled moment (the "in 2 h 5 min" line), off otherwise.
+  const ticking = counts.running > 0 ? 500 : counts.scheduled > 0 ? 15_000 : 0;
   useEffect(() => {
-    if (!open || counts.running === 0) return;
-    const t = setInterval(() => setNow(Date.now()), 500);
+    if (!open || ticking === 0) return;
+    const t = setInterval(() => setNow(Date.now()), ticking);
     return () => clearInterval(t);
-  }, [open, counts.running]);
+  }, [open, ticking]);
 
   useEffect(() => {
     if (!open) return;
@@ -1331,26 +1383,38 @@ function HsTaskManagerPanel() {
   if (!open) return null;
 
   const staleOf = (t: HsTask) => isStaleHsRow(t, me, estServerNow);
+  const heldOf = (t: HsTask) => isHeldForSchedule(t, estServerNow);
+  // The Scheduled tab exists only while something is scheduled; if the last one leaves, fall back to All.
+  const bucket: Filter = filter === "scheduled" && counts.scheduled === 0 ? "all" : filter;
   const inBucket = (t: HsTask): boolean =>
-    filter === "all"
+    bucket === "all"
       ? true
-      : filter === "active"
-        ? (t.status === "queued" || t.status === "running" || t.status === "submitted") && !staleOf(t)
-        : filter === "done"
-          ? t.status === "done"
-          : t.status === "error" || t.status === "unknown" || staleOf(t);
+      : bucket === "scheduled"
+        ? heldOf(t)
+        : heldOf(t)
+          ? false // a scheduled row lives in its own bucket until its moment
+          : bucket === "active"
+            ? (t.status === "queued" || t.status === "running" || t.status === "submitted") && !staleOf(t)
+            : bucket === "done"
+              ? t.status === "done"
+              : t.status === "error" || t.status === "unknown" || staleOf(t);
 
   const isMine = (t: HsTask) => t.local || (!!me && t.owner === me);
   const scoped = mineOnly ? tasks.filter(isMine) : tasks;
-  const shown = scoped.filter(inBucket);
+  const picked = scoped.filter(inBucket);
+  // Scheduled reads as a timetable: the soonest first.
+  const shown = bucket === "scheduled" ? picked.slice().sort((a, b) => (a.scheduledAt ?? 0) - (b.scheduledAt ?? 0)) : picked;
   // Retry / Cancel are server actions on MY srv rows: retryable = failed/canceled jobs the server
   // will take again; cancelable = jobs still queued on the server that I can pull.
   const retryable = tasks.filter((t) => isMine(t) && t.status === "error" && !!t.srv && !!t.retry).length;
-  const cancelable = tasks.filter((t) => isMine(t) && t.status === "queued" && !!t.srv).length;
+  const cancelable = tasks.filter((t) => isMine(t) && t.status === "queued" && !!t.srv && !heldOf(t)).length;
+  // My scheduled rows that still wait — canceled apart from the queue (one press must never take both).
+  const scheduledMine = tasks.filter((t) => isMine(t) && !!t.srv && heldOf(t)).length;
 
   const tabs: { key: Filter; label: string; n: number }[] = [
     { key: "all", label: "All", n: tasks.length },
     { key: "active", label: "Active", n: counts.active },
+    ...(counts.scheduled > 0 ? [{ key: "scheduled" as const, label: "Scheduled", n: counts.scheduled }] : []),
     { key: "done", label: "Done", n: counts.done },
     { key: "failed", label: "Failed", n: counts.failed },
   ];
@@ -1391,6 +1455,7 @@ function HsTaskManagerPanel() {
 
         {/* summary strip */}
         <div className="flex items-center gap-1.5 border-b border-line px-4 py-2.5">
+          {counts.scheduled > 0 ? <Stat label="Scheduled" n={counts.scheduled} tone="text-[#9db8ff]" /> : null}
           <Stat label="Active" n={counts.active} tone="text-[#9db8ff]" />
           <Stat label="On LION" n={counts.onLion} tone="text-launch2" />
           <Stat label="Done" n={counts.done} tone="text-launch2" />
@@ -1398,15 +1463,15 @@ function HsTaskManagerPanel() {
         </div>
 
         {/* filter tabs + mine toggle */}
-        <div className="flex items-center gap-1 px-3 pt-3">
+        <div className="flex flex-wrap items-center gap-1 px-3 pt-3">
           {tabs.map((tab) => (
             <button
               key={tab.key}
               type="button"
               onClick={() => setFilter(tab.key)}
               className={
-                "flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium transition-colors duration-150 " +
-                (filter === tab.key ? "bg-raise text-ink" : "text-faint hover:text-dim")
+                "flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-colors duration-150 " +
+                (bucket === tab.key ? "bg-raise text-ink" : "text-faint hover:text-dim")
               }
             >
               {tab.label}
@@ -1448,6 +1513,7 @@ function HsTaskManagerPanel() {
                   actionError={actionErrors[t.id]}
                   onRetry={() => retry(t.id)}
                   onCancel={() => cancel(t.id)}
+                  onLaunchNow={() => launchNow(t.id)}
                   onDismiss={() => dismiss(t.id)}
                 />
               ))}
@@ -1465,9 +1531,26 @@ function HsTaskManagerPanel() {
           ) : null}
           <div className="flex items-center justify-between gap-2">
             <span className="text-[10.5px] text-faint">
-              {counts.running > 0 ? "Processing…" : counts.active > 0 ? "Waiting in queue" : "Idle"}
+              {counts.running > 0
+                ? "Processing…"
+                : counts.active > 0
+                  ? "Waiting in queue"
+                  : counts.scheduled > 0
+                    ? `${counts.scheduled} scheduled`
+                    : "Idle"}
             </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              {scheduledMine > 0 ? (
+                <button
+                  type="button"
+                  onClick={cancelScheduled}
+                  data-action="cancel-scheduled"
+                  className="flex items-center gap-1.5 rounded-md border border-accent/30 px-2 py-1 text-[11.5px] font-medium text-[#9db8ff] transition-colors hover:bg-accent/10"
+                >
+                  <XIcon className="h-3.5 w-3.5" />
+                  Cancel scheduled ({scheduledMine})
+                </button>
+              ) : null}
               {cancelable > 0 ? (
                 <button
                   type="button"
@@ -1530,6 +1613,7 @@ function HsTaskRow({
   actionError,
   onRetry,
   onCancel,
+  onLaunchNow,
   onDismiss,
 }: {
   task: HsTask;
@@ -1539,6 +1623,7 @@ function HsTaskRow({
   actionError?: string;
   onRetry: () => void;
   onCancel: () => void;
+  onLaunchNow: () => void;
   onDismiss: () => void;
 }) {
   const mine = t.local || (!!me && t.owner === me);
@@ -1551,6 +1636,8 @@ function HsTaskRow({
   // Server-owned rows this user may act on.
   const canRetry = mine && !!t.srv && !!t.retry && t.status === "error";
   const canCancel = mine && !!t.srv && t.status === "queued";
+  // The server holds it for its scheduled moment: nothing runs yet, and the owner may send it now.
+  const held = isHeldForSchedule(t, estServerNow);
   // A teammate's non-terminal task whose session stopped writing (> STALE_MS) reads as "stale" —
   // same predicate the counts/tabs use (isStaleHsRow), so header and list always agree.
   const stale = isStaleHsRow(t, me, estServerNow);
@@ -1580,9 +1667,11 @@ function HsTaskRow({
           : t.status === "queued"
             ? // srv rows wait in the server lane; a plain (non-srv) queued row only exists on the
               // transient optimistic path, so still read it as queued.
-              t.srv
-              ? "Queued on the server"
-              : "Queued"
+              held
+              ? `Scheduled · ${scheduleWhen(t.scheduledAt as number, now)} · ${scheduleIn(t.scheduledAt as number, now)}`
+              : t.srv
+                ? "Queued on the server"
+                : "Queued"
             : t.status === "running"
               ? (t.kind === "tool"
                   ? TOOL_STAGE_LABELS[t.stage]
@@ -1595,13 +1684,14 @@ function HsTaskRow({
 
   return (
     <div
+      data-held={held ? "1" : undefined}
       className={
         "animate-row-in rounded-xl border bg-surface2/40 p-3 transition-colors " +
-        (error ? "border-danger/30" : unknown || canceled ? "border-warn/30" : done ? "border-launch/25" : "border-line")
+        (error ? "border-danger/30" : unknown || canceled ? "border-warn/30" : done ? "border-launch/25" : held ? "border-accent/25" : "border-line")
       }
     >
       <div className="flex items-start gap-2.5">
-        <HsStatusDot status={t.status} />
+        {held ? <CalendarIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#9db8ff]" /> : <HsStatusDot status={t.status} />}
         <div className="min-w-0 flex-1">
           <p className="truncate text-[12.5px] font-medium text-ink" title={t.name}>
             {t.name || "Untitled campaign"}
@@ -1620,15 +1710,26 @@ function HsTaskRow({
               session offline
             </span>
           ) : null}
-          <span className="font-mono text-[10.5px] tabular-nums text-faint">{fmtElapsed(elapsed)}</span>
+          {held ? null : <span className="font-mono text-[10.5px] tabular-nums text-faint">{fmtElapsed(elapsed)}</span>}
+          {held && canCancel ? (
+            <button
+              type="button"
+              onClick={onLaunchNow}
+              data-action="launch-now"
+              data-tip="Launch it right now instead of waiting"
+              className="tip rounded-md border border-launch/40 bg-launch/10 px-1.5 py-0.5 text-[10.5px] font-semibold text-launch2 transition-colors hover:bg-launch/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+            >
+              Launch now
+            </button>
+          ) : null}
           {/* Cancel is own-only and only for a job the server still has QUEUED — pull it before it
               starts (cancelQueued; a started job is never touched). */}
           {canCancel ? (
             <button
               type="button"
               onClick={onCancel}
-              data-tip="Cancel queued launch"
-              aria-label="Cancel queued launch"
+              data-tip={held ? "Cancel this scheduled launch" : "Cancel queued launch"}
+              aria-label={held ? "Cancel scheduled launch" : "Cancel queued launch"}
               className="tip flex h-6 w-6 items-center justify-center rounded-md text-faint transition-colors hover:bg-raise hover:text-warn focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
             >
               <XIcon className="h-3.5 w-3.5" />
@@ -1687,7 +1788,7 @@ function HsTaskRow({
         <span
           className={
             "flex items-center gap-1.5 truncate text-[11px] " +
-            (done ? "text-launch2" : error ? "text-danger" : unknown || canceled ? "text-warn" : "text-dim")
+            (done ? "text-launch2" : error ? "text-danger" : unknown || canceled ? "text-warn" : held ? "text-[#9db8ff]" : "text-dim")
           }
         >
           {error || unknown || canceled ? <AlertIcon className="h-3 w-3 shrink-0" /> : null}

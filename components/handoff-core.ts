@@ -43,6 +43,8 @@ export type HandoffItem = {
   /** A failed item whose hand-off got NO verdict — the server may in fact have it. The screen then
    *  says "not confirmed" (never "not handed over"): Retry is safe, a fresh launch of the card is not. */
   uncertain?: boolean;
+  /** A SCHEDULED launch: the moment (epoch ms) the server will hold it until. Absent = at once. */
+  scheduledAt?: number;
 };
 
 export type HandoffInit = {
@@ -52,6 +54,8 @@ export type HandoffInit = {
   sub?: string;
   sources: string[];
   account?: string;
+  /** A scheduled launch — see HandoffItem.scheduledAt. */
+  scheduledAt?: number | null;
   /** Default "uploading". */
   phase?: HandoffPhase;
 };
@@ -114,6 +118,7 @@ export function reduceBegin(state: HandoffState, inits: readonly HandoffInit[], 
       wave,
       // A re-sent item keeps its original position (addedAt); a new one is stamped now.
       addedAt: at >= 0 ? items[at].addedAt : now,
+      ...(typeof init.scheduledAt === "number" ? { scheduledAt: init.scheduledAt } : {}),
     };
     if (at >= 0) items[at] = next;
     else items.push(next);

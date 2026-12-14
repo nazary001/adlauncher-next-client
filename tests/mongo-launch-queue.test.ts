@@ -345,7 +345,7 @@ test("queuedDemandByAccount: counts QUEUED jobs per known account, ignores null-
   // a RUNNING job of acctA must not count toward queued demand
   await S.claimNextJob(L, "A", now); // d1 (seq 1)
 
-  const demand = await S.queuedDemandByAccount();
+  const demand = await S.queuedDemandByAccount(now + 15 * 60_000);
   assert.equal(demand[acctA], 2, "d2 + d5 queued (d1 is running)");
   assert.equal(demand[acctB], 1);
 });

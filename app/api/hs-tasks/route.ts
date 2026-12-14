@@ -45,6 +45,8 @@ function toClient(r: Row): Row {
     srv: r.srv === 1 || r.srv === true ? 1 : 0,
     retry: r.retry === 1 || r.retry === true ? 1 : 0,
     queued_at: num(r.queued_at) ?? null,
+    // A scheduled launch: the moment the queue holds it until (lib/launch-schedule); null otherwise.
+    scheduled_at: num(r.scheduled_at) ?? null,
     started_at: num(r.started_at) ?? null,
     finished_at: num(r.finished_at) ?? null,
     updated_ms: Number.isFinite(updated) ? updated : null,

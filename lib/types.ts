@@ -153,6 +153,17 @@ export function pinNamePrefix(rows: Campaign[], prefix: string): Campaign[] {
   return changed ? next : rows;
 }
 
+/** A SCHEDULED launch is named for the day it will be BORN on, not the day it was set up: the
+ *  `[DD/MM]` at the head of the fixed prefix becomes the team's (Kyiv) day of the moment `at`.
+ *  A card without the dated prefix (HS — LION dates its own names) passes through untouched;
+ *  `at` null = a launch pressed by hand, untouched too. Returns the SAME object when nothing changes. */
+export function withNameDay(c: Campaign, at: number | null | undefined): Campaign {
+  if (at == null || !Number.isFinite(at)) return c;
+  const ddmm = todayPrefixDDMM(new Date(at)).replace(".", "/");
+  const namePrefix = c.namePrefix.replace(/^\[\d{2}[./]\d{2}\]/, `[${ddmm}]`);
+  return namePrefix === c.namePrefix ? c : { ...c, namePrefix };
+}
+
 /** Server-side belt for the partner mark inside a prefix-shaped name (`[DD/MM] (X) - …`): the
  *  route that CREATES the campaign stamps its own partner's label into the parentheses, so a
  *  stale or tampered client prefix can never name an AIF campaign "(MO)" (or vice versa).

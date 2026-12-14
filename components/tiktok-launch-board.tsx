@@ -41,7 +41,9 @@ import { type TiktokAutofillPatch, tiktokAutofillCards, tiktokAutofillNote, undo
 import { TIKTOK_ADVERTISER_ROW_FIELDS, tiktokAdvertiserRow, tiktokAdvertiserRowHint, tiktokAdvertiserRowNote } from "@/lib/tiktok-advertiser-row";
 import { ensureCreativeUploaded, uploadCreativeBlob } from "./creative-uploads";
 import { handoffBegin, handoffPatch } from "./launch-handoff";
-import { AlertIcon, ChevronDownIcon, CopyIcon, EyeIcon, ListOrderedIcon, MinusIcon, PlusIcon, SparklesIcon, UndoIcon, XIcon } from "./icons";
+import { AlertIcon, CalendarIcon, ChevronDownIcon, CopyIcon, EyeIcon, ListOrderedIcon, MinusIcon, PlusIcon, SparklesIcon, UndoIcon, XIcon } from "./icons";
+import { SchedulePicker, useSchedule } from "./schedule-picker";
+import { scheduleIn, scheduleWhen, scheduleWhenFromNow } from "@/lib/launch-schedule";
 import {
   FIRST_TT_CARD_ID,
   TiktokLaunchCard,
@@ -265,6 +267,10 @@ export function TiktokLaunchBoard({ user }: { user?: SessionUser }) {
   const totalPerDay = readyViews.reduce((sum, v) => sum + parseMoney(v.card.budget), 0);
 
   const fireBlocked = firing || readyViews.length === 0 || advertisersLoading || advertisersFailed || !liveLaunch;
+  // "Schedule launch" (lib/launch-schedule): the bay's switch + day + time. On → the wave is handed
+  // over to be HELD until that moment; the server sends it to LION by itself, tab open or not.
+  const schedule = useSchedule();
+  const scheduling = schedule.state.on;
 
   // ---- launch bay row jump -------------------------------------------------------------------
   const jumpTo = (id: string) => {
@@ -309,11 +315,17 @@ export function TiktokLaunchBoard({ user }: { user?: SessionUser }) {
   // ---- fire: upload each ready card's files once (copies share them), one POST ------------------
   async function fireWave() {
     if (fireBlocked) return;
+    // Scheduled? The moment is re-read against the clock at THIS click: a tab left open past its own
+    // schedule must not hand over a time that is gone (the picker then says so).
+    const when = schedule.resolve();
+    if ("problem" in when) return;
+    const at = when.at;
     if (!fireGate.current.enter()) return;
     setFireNote(null);
     setFiring(true);
     const ready = view.filter((v) => v.ready); // snapshot — the loop mutates card state below
-    const sig = JSON.stringify(ready.map((v) => tiktokCardSignature(v.card)));
+    // The moment is part of the wave's identity: the same cards set for another time are another wave.
+    const sig = JSON.stringify({ at, cards: ready.map((v) => tiktokCardSignature(v.card)) });
     if (!waveRef.current || waveRef.current.sig !== sig) waveRef.current = { sig, id: crypto.randomUUID() };
     const waveId = waveRef.current.id;
 
@@ -323,7 +335,7 @@ export function TiktokLaunchBoard({ user }: { user?: SessionUser }) {
       ready.map((v) => {
         const c = v.card;
         const sources = [...(c.identityFiles[0] ? [c.identityFiles[0].url] : c.identityUrl ? [c.identityUrl] : []), ...c.videoFiles.map((f) => f.url)];
-        return { id: hid(c.id), scope: "tt" as const, label: v.target?.name || "TikTok campaign", sub: `$${moneyLabel(c.budget)}/day · ${c.countries.join("+") || "—"}`, sources };
+        return { id: hid(c.id), scope: "tt" as const, label: v.target?.name || "TikTok campaign", sub: `$${moneyLabel(c.budget)}/day · ${c.countries.join("+") || "—"}`, sources, scheduledAt: at };
       }),
     );
 
@@ -373,7 +385,7 @@ export function TiktokLaunchBoard({ user }: { user?: SessionUser }) {
       }
 
       sentCards = [...new Set(shotCard)];
-      const res = await fetch("/api/tiktok/launch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ waveId, shots }) });
+      const res = await fetch("/api/tiktok/launch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(at != null ? { waveId, at, scheduled: shots } : { waveId, shots }) });
       const d = (await res.json().catch(() => null)) as { ok?: boolean; queued?: number; error?: string; availablePixels?: string[] } | null;
       // An answer WITHOUT a verdict (a gateway's 502 / 504 page: the function may still be running
       // and may yet take the wave) is no answer — it is handled below exactly like a dropped connection.
@@ -385,7 +397,11 @@ export function TiktokLaunchBoard({ user }: { user?: SessionUser }) {
         // The card keeps its files: launching it again (after an edit) joins the same uploads on the
         // manager / reuses the stored object by content — nothing is uploaded a second time.
         for (const h of hosted) {
-          setCardState(h.card.id, { state: "ok", msg: "queued — safe to close the tab (LION builds it server-side)", progress: undefined });
+          setCardState(h.card.id, {
+            state: "ok",
+            msg: at != null ? `scheduled for ${scheduleWhenFromNow(at)} — the server launches it by itself; safe to close the tab` : "queued — safe to close the tab (LION builds it server-side)",
+            progress: undefined,
+          });
           handoffPatch(hid(h.card.id), { phase: "accepted" });
           const imageUrl = h.upload.identityUrl ?? h.card.identityUrl;
           if (imageUrl) setIdentities(rememberIdentity({ name: h.card.identityName, imageUrl }));
@@ -394,7 +410,21 @@ export function TiktokLaunchBoard({ user }: { user?: SessionUser }) {
         setOpen(true);
       } else {
         const px = Array.isArray(d?.availablePixels) && d.availablePixels.length ? ` · available pixels: ${d.availablePixels.join(", ")}` : "";
-        const msg = (d?.error ?? `HTTP ${res.status}`) + px;
+        // A scheduled wave the server would not take, in the buyer's words. "no_shots" = a server
+        // from before scheduling (an update being rolled back): it must not launch at once what was
+        // meant to wait, so it finds no shots and refuses.
+        const raw = String(d?.error ?? `HTTP ${res.status}`);
+        const human =
+          at == null
+            ? raw
+            : /schedule_passed/.test(raw)
+              ? "The scheduled time has already passed — set a new time and launch again (nothing was launched)."
+              : /schedule_too_far|bad_schedule/.test(raw)
+                ? "The scheduled time is not valid — set it again and launch (nothing was launched)."
+                : /^no_shots/.test(raw)
+                  ? "The server could not take a scheduled launch just now — nothing was launched. Reload the page and schedule it again."
+                  : raw;
+        const msg = human + px;
         setFireNote(msg);
         // "shot N: …" pins the failure to one card; otherwise every contributing card carries it.
         const m = /^shot (\d+):/.exec(String(d?.error ?? ""));
@@ -645,6 +675,8 @@ export function TiktokLaunchBoard({ user }: { user?: SessionUser }) {
                 </div>
               </div>
 
+              <SchedulePicker view={schedule} disabled={firing} />
+
               <button
                 type="button"
                 onClick={() => {
@@ -658,7 +690,27 @@ export function TiktokLaunchBoard({ user }: { user?: SessionUser }) {
                 Generate preview
               </button>
 
-              {previewed ? (
+              {previewed && scheduling ? (
+                // Scheduled: the same hand-off, held on the server until the picked moment. The brand
+                // gradient, not emerald — emerald stays the colour of "goes live now".
+                <button
+                  type="button"
+                  onClick={() => void fireWave()}
+                  data-action="schedule-launch"
+                  disabled={fireBlocked || Boolean(schedule.problem) || schedule.at == null}
+                  className="animate-pop-in flex h-12 w-full items-center justify-center gap-2.5 rounded-xl bg-gradient-to-b from-[#5b8dff] to-[#6d5cf0] text-white shadow-[0_8px_28px_rgba(93,120,255,0.35)] transition-all duration-150 hover:shadow-[0_10px_36px_rgba(93,120,255,0.5)] hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 disabled:shadow-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <CalendarIcon className="h-4 w-4 shrink-0" />
+                  <span className="flex min-w-0 flex-col items-start leading-tight">
+                    <span className="text-[13.5px] font-bold">{firing ? "Scheduling…" : `Schedule ${totalShots}`}</span>
+                    {schedule.at != null && schedule.now > 0 && !schedule.problem ? (
+                      <span className="max-w-full truncate text-[10.5px] font-medium text-white/80">
+                        {scheduleWhen(schedule.at, schedule.now)} · {scheduleIn(schedule.at, schedule.now)}
+                      </span>
+                    ) : null}
+                  </span>
+                </button>
+              ) : previewed ? (
                 <button
                   type="button"
                   onClick={() => void fireWave()}
@@ -723,7 +775,11 @@ export function TiktokLaunchBoard({ user }: { user?: SessionUser }) {
                     );
                   })}
                   <div className="mt-1 border-t border-line pt-1.5 text-[11.5px] text-ink">
-                    {totalShots} campaign{totalShots === 1 ? "" : "s"} · ${moneyLabel(totalPerDay)}/day · fires ONE wave to LION · the tab is safe to close once accepted (uploads finish first).
+                    {totalShots} campaign{totalShots === 1 ? "" : "s"} · ${moneyLabel(totalPerDay)}/day ·{" "}
+                    {scheduling && schedule.at != null && schedule.now > 0 && !schedule.problem
+                      ? `held on the server until ${scheduleWhen(schedule.at, schedule.now)}, then fires ONE wave to LION by itself`
+                      : "fires ONE wave to LION"}{" "}
+                    · the tab is safe to close once accepted (uploads finish first).
                   </div>
                 </div>
               ) : null}

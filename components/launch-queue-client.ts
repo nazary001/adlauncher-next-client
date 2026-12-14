@@ -50,13 +50,22 @@ export class HandoffUnconfirmedError extends Error {
 export const isHandoffUnconfirmed = (e: unknown): boolean => (e as { name?: unknown } | null)?.name === "HandoffUnconfirmed";
 
 type Waiter = { job: QueueSendJob; resolve: () => void; reject: (e: Error) => void };
-const pending = new Map<QueueScope, Waiter[]>();
-const timers = new Map<QueueScope, number>();
+/** One batch per scope AND per scheduled moment ("" = launch at once): a scheduled wave and a wave
+ *  launched by hand never share a request (the server takes one or the other — parseEnqueue). */
+type BatchKey = string;
+const batchKey = (scope: QueueScope, at: number | null): BatchKey => `${scope}|${at ?? ""}`;
+const pending = new Map<BatchKey, Waiter[]>();
+const timers = new Map<BatchKey, number>();
 
 /** What a refused hand-off means for the buyer, in their words. */
-function humanError(status: number, error: string): string {
+function humanError(status: number, error: string, scheduled = false): string {
   if (status === 401) return "your launcher login expired — log in again in a new tab, then press Retry here";
   if (/creative_not_uploaded/.test(error)) return "a creative of this campaign is not uploaded yet — re-attach it on the card and launch again";
+  if (/schedule_passed/.test(error)) return "the scheduled time has already passed — set a new time on the board and launch again (nothing was launched)";
+  if (/schedule_too_far|bad_schedule/.test(error)) return "the scheduled time is not valid — set it again on the board and launch again (nothing was launched)";
+  // A server from before scheduling (an update being rolled back) finds no jobs in a scheduled
+  // request and refuses it — which is the point: it must not launch at once what was meant to wait.
+  if (scheduled && /no_jobs/.test(error)) return "the server could not take a scheduled launch just now — nothing was launched; reload the page and schedule it again";
   if (status === 503) return `the server queue is unavailable right now (${error}) — press Retry in a moment`;
   return error || `HTTP ${status}`;
 }
@@ -86,17 +95,17 @@ async function postJson<T>(body: unknown): Promise<{ status: number; data: T | n
   throw new Error(`could not reach the server (${(lastErr as Error | null)?.message ?? "network error"}) — check the connection and press Retry`);
 }
 
-async function flush(scope: QueueScope): Promise<void> {
-  timers.delete(scope);
-  const all = pending.get(scope) ?? [];
-  pending.delete(scope);
+async function flush(scope: QueueScope, at: number | null): Promise<void> {
+  const key = batchKey(scope, at);
+  timers.delete(key);
+  const all = pending.get(key) ?? [];
+  pending.delete(key);
   for (let i = 0; i < all.length; i += BATCH_MAX) {
     const batch = all.slice(i, i + BATCH_MAX);
     try {
-      const { status, data } = await postJson<QueueEnqueueResponse>({
-        scope,
-        jobs: batch.map((w) => ({ taskId: w.job.taskId, kind: w.job.kind, body: w.job.body, row: w.job.row, account: w.job.account ?? null })),
-      });
+      const jobs = batch.map((w) => ({ taskId: w.job.taskId, kind: w.job.kind, body: w.job.body, row: w.job.row, account: w.job.account ?? null }));
+      // A scheduled wave rides under `scheduled` + `at`, never under `jobs` (lib/launch-queue-types).
+      const { status, data } = await postJson<QueueEnqueueResponse>(at != null ? { scope, at, scheduled: jobs } : { scope, jobs });
       if (!data) {
         // An answer without a readable body (a gateway / platform page) is not a verdict either way.
         const err = new HandoffUnconfirmedError(`HTTP ${status}`);
@@ -104,7 +113,7 @@ async function flush(scope: QueueScope): Promise<void> {
         continue;
       }
       if (data.ok !== true) {
-        const err = new Error(humanError(status, data.error || `HTTP ${status}`));
+        const err = new Error(humanError(status, data.error || `HTTP ${status}`, at != null));
         for (const w of batch) w.reject(err);
         continue;
       }
@@ -126,13 +135,18 @@ async function flush(scope: QueueScope): Promise<void> {
  * Hand one job to the server queue. Resolves once the server ACCEPTED it — from that moment the
  * launch no longer depends on this tab. Rejects with an Error whose message is a complete sentence
  * for the buyer; calling again with the same job is always safe.
+ *
+ * `at` (epoch ms) hands it over as a SCHEDULED launch (lib/launch-schedule): the server holds it
+ * until that moment and starts it by itself — the tab is free the instant this resolves, as ever.
  */
-export function sendToQueue(scope: QueueScope, job: QueueSendJob): Promise<void> {
+export function sendToQueue(scope: QueueScope, job: QueueSendJob, at?: number | null): Promise<void> {
+  const when = typeof at === "number" && Number.isFinite(at) ? at : null;
+  const key = batchKey(scope, when);
   return new Promise<void>((resolve, reject) => {
-    const list = pending.get(scope) ?? [];
+    const list = pending.get(key) ?? [];
     list.push({ job, resolve, reject });
-    pending.set(scope, list);
-    if (!timers.has(scope)) timers.set(scope, window.setTimeout(() => void flush(scope), BATCH_WINDOW_MS));
+    pending.set(key, list);
+    if (!timers.has(key)) timers.set(key, window.setTimeout(() => void flush(scope, when), BATCH_WINDOW_MS));
   });
 }
 
@@ -163,6 +177,33 @@ export async function retryQueued(taskIds: string[]): Promise<string[]> {
 
 /** Cancel the caller's QUEUED jobs (the listed ones, or every queued job of a scope). A job that
  *  already started is not touched. Resolves with the ids it actually canceled. */
-export function cancelQueued(sel: { taskIds?: string[]; scope?: QueueScope }): Promise<string[]> {
-  return act({ action: "cancel", ...sel });
+export async function cancelQueued(sel: { taskIds?: string[]; scope?: QueueScope }): Promise<string[]> {
+  const ids = sel.taskIds;
+  if (!ids || ids.length <= RETRY_MAX) return act({ action: "cancel", ...sel });
+  // A long id list ("Cancel scheduled" over a big wave) goes in chunks, like retryQueued.
+  const done: string[] = [];
+  for (let i = 0; i < ids.length; i += RETRY_MAX) {
+    try {
+      done.push(...(await act({ action: "cancel", taskIds: ids.slice(i, i + RETRY_MAX) })));
+    } catch (e) {
+      if (done.length === 0) throw e;
+      break;
+    }
+  }
+  return done;
+}
+
+/** "Launch now": send the caller's SCHEDULED jobs that still wait on their way at once. A job that
+ *  already started (or was never scheduled) is not touched. Resolves with the ids it actually sent. */
+export async function launchNowQueued(taskIds: string[]): Promise<string[]> {
+  const done: string[] = [];
+  for (let i = 0; i < taskIds.length; i += RETRY_MAX) {
+    try {
+      done.push(...(await act({ action: "now", taskIds: taskIds.slice(i, i + RETRY_MAX) })));
+    } catch (e) {
+      if (done.length === 0) throw e;
+      break;
+    }
+  }
+  return done;
 }

@@ -8,6 +8,7 @@ import { readAppCacheDetailed, writeAppCache } from "./app-cache";
 import { storeConfigured } from "./task-store";
 import { acceptServerJobs, pumpLane, selfOrigin } from "./launch-queue-run";
 import { TT_FOLLOW_MAX_MS, type QueueKind } from "./launch-queue-types";
+import { parseScheduleAt } from "./launch-schedule";
 import { LION_ACR, lionTokenConfigured } from "./lion";
 import { TEAM } from "./team.ts";
 import { lionTiktokFindCampaigns } from "./lion-tiktok";
@@ -131,7 +132,15 @@ const KIND_QUEUE: Record<TiktokKind, QueueKind> = { launch: "tt.launch", clone: 
  *     the whole wave (fail CLOSED) — plus the wave's tt.follow job (the settle pass);
  *  3. the claim row (what /api/wave-status answers a board whose answer was lost), after(pump), answer.
  */
-async function acceptTiktokWave(session: Session, waveId: string, resolved: ResolvedShot[], startedAt: number, origin: string): Promise<NextResponse> {
+async function acceptTiktokWave(
+  session: Session,
+  waveId: string,
+  resolved: ResolvedShot[],
+  startedAt: number,
+  origin: string,
+  /** A SCHEDULED wave (lib/launch-schedule): its shots are held until this moment. Null = at once. */
+  schedAt: number | null = null,
+): Promise<NextResponse> {
   const user = String(session.username);
   const waveKey = `tiktok-wave:${waveId}`;
   const rows = resolved.map((r) => ({ taskId: r.taskId, campaignId: r.campaignId }));
@@ -168,7 +177,10 @@ async function acceptTiktokWave(session: Session, waveId: string, resolved: Reso
         rowExtra: { adset_id: r.row.advertiser, ad_id: r.row.currency },
         account: null,
       })),
-      { kind: "tt.follow", body: { waveId, until: now + TT_FOLLOW_MAX_MS } },
+      // The settle pass counts its 40 minutes from the moment the shots are SENT — for a scheduled
+      // wave that is its own moment, not now.
+      { kind: "tt.follow", body: { waveId, until: Math.max(now, schedAt ?? 0) + TT_FOLLOW_MAX_MS } },
+      { at: schedAt },
     );
     if (!res.ok) return bad(res.status === 503 ? "task_store_unavailable_wave_not_fired: nothing was sent; try again in a moment" : res.error, res.status);
     await writeAppCache<WaveClaim>(waveKey, { user, at: now, nonce: crypto.randomUUID(), n: resolved.length });
@@ -176,7 +188,7 @@ async function acceptTiktokWave(session: Session, waveId: string, resolved: Reso
     // The pump's budget is anchored at the REQUEST (validation already spent part of it).
     for (const lane of res.lanes) after(() => pumpLane(lane, { origin, startedAt }));
 
-    return NextResponse.json({ ok: true, queued: res.accepted.length, rows, ...(res.failed.length ? { failed: res.failed } : {}) });
+    return NextResponse.json({ ok: true, queued: res.accepted.length, rows, ...(schedAt != null ? { scheduledAt: schedAt } : {}), ...(res.failed.length ? { failed: res.failed } : {}) });
   } finally {
     inflightWaves.delete(waveId);
   }
@@ -187,7 +199,10 @@ const rowKeyOf = (wire: object): string => JSON.stringify({ ...wire, client_refe
 
 // ---------- fresh launches ----------
 
-export type TiktokLaunchWaveBody = { waveId?: string; shots?: TiktokLaunchShotIn[] };
+/** `shots` = launch at once. A SCHEDULED wave carries the same shots under `scheduled` with the
+ *  moment in `at` (epoch ms) — never under `shots`, so a build from before scheduling answers
+ *  "no_shots" instead of launching at once what the buyer asked to hold. */
+export type TiktokLaunchWaveBody = { waveId?: string; shots?: TiktokLaunchShotIn[]; scheduled?: TiktokLaunchShotIn[]; at?: number };
 
 /**
  * POST /api/tiktok/launch — fresh TikTok campaigns (one shot = one campaign; copies are expanded
@@ -207,7 +222,16 @@ export async function handleTiktokLaunch(req: Request): Promise<NextResponse> {
   } catch {
     return bad("bad_json");
   }
-  const shotsIn = Array.isArray(body.shots) ? body.shots : [];
+  // Scheduled or at once — the two lists never mix in one request.
+  const scheduled = Array.isArray(body.scheduled);
+  if (scheduled && Array.isArray(body.shots) && body.shots.length > 0) return bad("bad_request");
+  let schedAt: number | null = null;
+  if (scheduled) {
+    const when = parseScheduleAt(body.at, startedAt);
+    if (!when.ok) return bad(when.error);
+    schedAt = when.at;
+  }
+  const shotsIn = scheduled ? (body.scheduled as TiktokLaunchShotIn[]) : Array.isArray(body.shots) ? body.shots : [];
   if (shotsIn.length === 0) return bad("no_shots");
   if (shotsIn.length > TIKTOK_MAX_SHOTS) return bad(`too_many_shots (max ${TIKTOK_MAX_SHOTS})`);
   const waveId = TIKTOK_WAVE_ID_RE.test(s(body.waveId)) ? s(body.waveId) : crypto.randomUUID();
@@ -225,7 +249,8 @@ export async function handleTiktokLaunch(req: Request): Promise<NextResponse> {
     if (!advertiserById.has(id)) return bad(`shot ${i + 1}: advertiser ${id} is not launch-eligible on LION`, 400, { advertiserId: id });
   }
   const configs = await loadConfigs(shotsIn.map((x) => s(x.advertiser)));
-  const ddmm = todaySaoPauloDotDDMM();
+  // The name carries the day the campaign is BORN: for a scheduled wave that is its own day.
+  const ddmm = todaySaoPauloDotDDMM(schedAt != null ? new Date(Math.max(schedAt, startedAt)) : new Date());
 
   const resolved: ResolvedShot[] = [];
   for (let i = 0; i < shotsIn.length; i++) {
@@ -273,7 +298,7 @@ export async function handleTiktokLaunch(req: Request): Promise<NextResponse> {
       },
     });
   }
-  return acceptTiktokWave(session, waveId, resolved, startedAt, selfOrigin(req));
+  return acceptTiktokWave(session, waveId, resolved, startedAt, selfOrigin(req), schedAt);
 }
 
 // ---------- clone / JURO ----------

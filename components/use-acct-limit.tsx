@@ -16,6 +16,7 @@ import { useHandoffDemand, useHandoffItems } from "./launch-handoff";
 import { UpdateNoticeProvider } from "./update-notice";
 import { type QueueHealth, sweepLateMinutes } from "@/lib/launch-queue-types";
 import { type UpdateState, liveRelease, releaseOf, updateState, worseUpdate } from "@/lib/build-update";
+import { type ScheduledDemand, asScheduledDemand, scheduledLoad } from "@/lib/launch-schedule";
 
 // Client mirror of the per-account launch limit (5 campaigns / 15 min, window anchored at the
 // first launch — owner rule 2026-08-18). One provider (app layout) polls /api/acct-limit and
@@ -43,11 +44,23 @@ export type AcctLimits = {
   /** Un-throttled re-poll that RESOLVES with the fresh server picture (null on failure) — the
    *  launch click awaits this so the wave partition never runs on a ≤30s-old cache. `queued` is the
    *  server's per-account count of jobs still QUEUED (spec §4.5), folded into the wave gate too. */
-  fetchFresh: () => Promise<{ accounts: Record<string, AcctLimitInfo>; skew: number; queued: Record<string, number> } | null>;
+  fetchFresh: () => Promise<FreshLimits | null>;
+  /** What a launch of this account SCHEDULED for `at` would share its window with on the server
+   *  (lib/launch-schedule scheduledLoad) — the cached picture; the launch click uses fetchFresh. */
+  scheduledLoadFor: (accountId: string, at: number) => number;
   /** Another build is live AND it raised the wire level this tab speaks (lib/build-update) — every
    *  launch surface locks until the tab reloads. An ordinary deploy never sets it: the tab is only
    *  offered the update (components/update-notice) and keeps launching. */
   reloadRequired: boolean;
+};
+
+/** The server picture a launch click fetches: live windows, jobs due within one window (`queued`)
+ *  and the launches scheduled further ahead (`scheduled`). */
+export type FreshLimits = {
+  accounts: Record<string, AcctLimitInfo>;
+  skew: number;
+  queued: Record<string, number>;
+  scheduled: ScheduledDemand[];
 };
 
 /** Canonical account key, client copy (the server lib is server-only): strip act_, trim. */
@@ -73,6 +86,7 @@ const EMPTY: AcctLimits = {
   resetAtFor: () => null,
   refresh: () => {},
   fetchFresh: async () => null,
+  scheduledLoadFor: () => 0,
   reloadRequired: false,
 };
 
@@ -80,6 +94,26 @@ const Ctx = createContext<AcctLimits>(EMPTY);
 
 export function useAcctLimits(): AcctLimits {
   return useContext(Ctx);
+}
+
+/**
+ * The limit picture of a SCHEDULED wave, for everything rendered inside (the cards' account pickers
+ * and ready dots, the launch bay): an account is "full" when it already has its limit of launches
+ * set for about the moment `at` — not when its window happens to be full right now, which says
+ * nothing about a launch planned for tomorrow. `at` null = the live picture, untouched.
+ */
+export function ScheduledLimits({ at, children }: { at: number | null; children: React.ReactNode }) {
+  const base = useContext(Ctx);
+  const value = useMemo<AcctLimits>(() => {
+    if (at == null) return base;
+    return {
+      ...base,
+      countFor: (id) => base.scheduledLoadFor(id, at) + base.pendingFor(id),
+      // No countdown to show: the window in question has not opened yet.
+      resetAtFor: () => null,
+    };
+  }, [base, at]);
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 
 /** mm:ss until an account's window resets (server-clock corrected). */
@@ -121,6 +155,9 @@ type State = {
   /** Jobs still QUEUED on the server, per ad account (spec §4.5) — accepted hand-offs the server
    *  holds but hasn't started; folded into countFor so a second wave can't over-queue an account. */
   queued: Record<string, number>;
+  /** Launches scheduled further ahead than one window (lib/launch-schedule) — what a new SCHEDULED
+   *  wave is measured against at its own moment. */
+  scheduled: ScheduledDemand[];
 };
 
 const POLL_MS = 30_000;
@@ -128,7 +165,7 @@ const REFRESH_THROTTLE_MS = 2_000;
 const FOCUS_THROTTLE_MS = 5_000;
 
 export function AcctLimitProvider({ children }: { children: React.ReactNode }) {
-  const [state, setState] = useState<State>({ limit: 5, windowMs: DEFAULT_WINDOW_MS, accounts: {}, skew: 0, queued: {} });
+  const [state, setState] = useState<State>({ limit: 5, windowMs: DEFAULT_WINDOW_MS, accounts: {}, skew: 0, queued: {}, scheduled: [] });
   // This tab against the live release: nothing / an offer / a must — and which build said so.
   const [update, setUpdate] = useState<{ state: UpdateState; build: string }>({ state: "current", build: "" });
   // Whole minutes the server queue's sweep is late while jobs wait (null = nothing to say).
@@ -136,11 +173,7 @@ export function AcctLimitProvider({ children }: { children: React.ReactNode }) {
   const lastFetch = useRef(0);
   const stopped401 = useRef(false); // logged-out tab — quiet until a focus retries
 
-  const load = useCallback(async (): Promise<{
-    accounts: Record<string, AcctLimitInfo>;
-    skew: number;
-    queued: Record<string, number>;
-  } | null> => {
+  const load = useCallback(async (): Promise<FreshLimits | null> => {
     lastFetch.current = Date.now();
     try {
       const r = await fetch("/api/acct-limit");
@@ -157,6 +190,7 @@ export function AcctLimitProvider({ children }: { children: React.ReactNode }) {
         release?: unknown;
         accounts?: Record<string, AcctLimitInfo>;
         queued?: Record<string, number>;
+        scheduled?: unknown;
         queue?: QueueHealth | null;
       } | null;
       if (!d?.ok || typeof d.accounts !== "object") return null; // 502/registry blip — next tick retries
@@ -180,11 +214,13 @@ export function AcctLimitProvider({ children }: { children: React.ReactNode }) {
         // Jobs still queued on the server per account (spec §4.5) — the slot claim is still the
         // only authority; this just keeps a fresh wave from over-queuing what the queue already holds.
         queued: d.queued && typeof d.queued === "object" ? d.queued : {},
+        // A server from before scheduling sends no list — nothing is scheduled there either.
+        scheduled: asScheduledDemand(d.scheduled),
       };
       setState(next);
       // Judged on the SERVER's clock (d.now), so a wrong clock in the tab cannot raise or hide it.
       setSweepLate(sweepLateMinutes(d.queue ?? null, Number(d.now) || Date.now()));
-      return { accounts: next.accounts, skew: next.skew, queued: next.queued };
+      return { accounts: next.accounts, skew: next.skew, queued: next.queued, scheduled: next.scheduled };
     } catch {
       /* transient — the interval retries */
       return null;
@@ -275,6 +311,7 @@ export function AcctLimitProvider({ children }: { children: React.ReactNode }) {
       resetAtFor: (id) => live(id)?.resetAt ?? null,
       refresh,
       fetchFresh: load,
+      scheduledLoadFor: (id, at) => scheduledLoad(state, acctIdKey(id), at, Date.now() + state.skew, state.windowMs),
       reloadRequired: update.state === "required",
     };
   }, [state, pending, refresh, load, update.state]);

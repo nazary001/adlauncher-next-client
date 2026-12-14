@@ -1,7 +1,7 @@
 "use client";
 
 import type { Campaign } from "@/lib/types";
-import { fullName, isLaunchable, moEnsureSocMark, moneyLabel, parseMoney } from "@/lib/types";
+import { fullName, isLaunchable, moEnsureSocMark, moneyLabel, parseMoney, withNameDay } from "@/lib/types";
 import { toolEnsureMark } from "@/lib/tool-launch";
 import { UploadingNotice } from "./upload-guard";
 import { CONVERSION_EVENTS, geoSummary } from "@/lib/catalog";
@@ -21,8 +21,10 @@ import type { HsLaunchChannel } from "./hs-task-manager";
 import type { ToolReadyState } from "./use-tool-ready";
 import type { SlotSigner } from "./use-signers";
 import { SignerBadge } from "./signer-badge";
-import { CheckIcon, EyeIcon, RocketIcon } from "./icons";
+import { CalendarIcon, CheckIcon, EyeIcon, RocketIcon } from "./icons";
 import { useAcctLimits, windowMinutes } from "./use-acct-limit";
+import { SchedulePicker, type ScheduleView } from "./schedule-picker";
+import { scheduleIn, scheduleWhen } from "@/lib/launch-schedule";
 
 // lib/team: the non-lion HS rails THIS build's team offers. With neither (a lion-only team,
 // glo-02) there is nothing to choose between, so the rail control and its caption are not rendered
@@ -59,6 +61,9 @@ export function LaunchRail({
   onPreview,
   onLaunch,
   launching = false,
+  schedule,
+  justScheduledAt = null,
+  heldScheduled = false,
 }: {
   campaigns: Campaign[];
   partner: PartnerConfig;
@@ -110,6 +115,15 @@ export function LaunchRail({
   /** launch() in flight — the button greys out while the wave enqueues (double-clicks are latched
    *  in the board too; this is the visible half of the same guard). */
   launching?: boolean;
+  /** "Schedule launch" (lib/launch-schedule): the board's picker state. With the switch on, the
+   *  Launch button hands the wave over to be held until the picked moment instead of firing it. */
+  schedule?: ScheduleView;
+  /** The moment the wave just handed over was scheduled for (null = it was launched at once) —
+   *  words the brief confirmation. */
+  justScheduledAt?: number | null;
+  /** The cards held back at the last click were held by launches already SCHEDULED around the
+   *  picked moment, not by the window that is open now. */
+  heldScheduled?: boolean;
 }) {
   const total = campaigns.reduce((s, c) => s + parseMoney(c.budget), 0);
   const opts = { ...launchReadyOpts(partner), citiesAllowed };
@@ -127,7 +141,10 @@ export function LaunchRail({
   // message must say "not registered", not "exhausted" (there are no codes to free).
   const poolUnregistered = Boolean(pool) && poolMax === 0;
   const gcmBlocked = Boolean(pool) && poolFree === 0;
-  const ddmm = partner.lionLaunch ? todaySaoPauloDDMM() : "";
+  // A scheduled wave is named for the day it will be BORN on (LION's São Paulo day at that moment).
+  const scheduling = Boolean(schedule?.state.on);
+  const schedAt = scheduling ? (schedule?.at ?? null) : null;
+  const ddmm = partner.lionLaunch ? todaySaoPauloDDMM(schedAt != null ? new Date(schedAt) : new Date()) : "";
   const toolReady = tool?.ready ?? false;
   // The bay previews the name the launch will really create — the effective channel's marker
   // included (same picked-AND-ready rule as the launch itself). TOOL (GCL TOOL - ) wins when it is
@@ -163,10 +180,10 @@ export function LaunchRail({
         ? hsFullName(c, hsAcr ?? "", ddmm, nameChannel)
         : ""
       : graphToolActive
-        ? toolEnsureMark(fullName(c))
+        ? toolEnsureMark(fullName(withNameDay(c, schedAt)))
         : moSocMarks
-          ? moEnsureSocMark(fullName(c))
-          : fullName(c);
+          ? moEnsureSocMark(fullName(withNameDay(c, schedAt)))
+          : fullName(withNameDay(c, schedAt));
 
   return (
     <aside className="flex min-w-0 flex-col gap-3 lg:sticky lg:top-20">
@@ -460,6 +477,7 @@ export function LaunchRail({
               )}
             </div>
           ) : null}
+          {schedule ? <SchedulePicker view={schedule} disabled={launching} /> : null}
           <button
             type="button"
             onClick={onPreview}
@@ -481,7 +499,36 @@ export function LaunchRail({
               so the notice clears itself the moment every job is accepted (owner ask 08-10). */}
           <UploadingNotice n={inFlight} compact />
 
-          {previewed ? (
+          {previewed && scheduling ? (
+            // Scheduled: the same hand-off, held on the server until the picked moment. The brand
+            // gradient, not emerald — emerald stays the colour of "goes live now".
+            <button
+              type="button"
+              onClick={onLaunch}
+              data-action="schedule-launch"
+              disabled={readyCount === 0 || gcmBlocked || moSignerMissing || avToolBlocked || limits.reloadRequired || launching || Boolean(schedule?.problem) || schedAt == null}
+              className={
+                "animate-pop-in group flex h-12 w-full items-center justify-center gap-2.5 rounded-xl " +
+                "bg-gradient-to-b from-[#5b8dff] to-[#6d5cf0] text-white " +
+                "shadow-[0_8px_28px_rgba(93,120,255,0.35)] transition-all duration-150 " +
+                "hover:shadow-[0_10px_36px_rgba(93,120,255,0.5)] hover:brightness-110 active:scale-[0.98] " +
+                "disabled:cursor-not-allowed disabled:opacity-60 disabled:shadow-none " +
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              }
+            >
+              <CalendarIcon className="h-4 w-4 shrink-0" />
+              <span className="flex min-w-0 flex-col items-start leading-tight">
+                <span className="text-[13.5px] font-bold">
+                  Schedule {readyCount} campaign{readyCount === 1 ? "" : "s"}
+                </span>
+                {schedAt != null && schedule && schedule.now > 0 && !schedule.problem ? (
+                  <span className="max-w-full truncate text-[10.5px] font-medium text-white/80">
+                    {scheduleWhen(schedAt, schedule.now)} · {scheduleIn(schedAt, schedule.now)}
+                  </span>
+                ) : null}
+              </span>
+            </button>
+          ) : previewed ? (
             <button
               type="button"
               onClick={onLaunch}
@@ -502,8 +549,9 @@ export function LaunchRail({
 
           {heldBack > 0 ? (
             <p className="animate-pop-in text-center text-[11px] font-semibold leading-relaxed text-warn">
-              {heldBack} held by the account limit ({limits.limit} / {windowMinutes(limits)} min) — they stay on the board; relaunch
-              after the reset or move them to another account.
+              {heldScheduled
+                ? `${heldBack} not scheduled — that account already has ${limits.limit} launches set for about that time (${limits.limit} / ${windowMinutes(limits)} min). They stay on the board: pick another time or another account.`
+                : `${heldBack} held by the account limit (${limits.limit} / ${windowMinutes(limits)} min) — they stay on the board; relaunch after the reset or move them to another account.`}
             </p>
           ) : null}
           {limits.reloadRequired ? (
@@ -535,11 +583,15 @@ export function LaunchRail({
             </p>
           ) : justQueued > 0 ? (
             <p className="animate-pop-in text-center text-[11px] font-medium leading-relaxed text-launch2">
-              ✓ {justQueued} sent to Task Manager · still here to tweak &amp; relaunch
+              {justScheduledAt != null
+                ? `✓ ${justQueued} scheduled for ${scheduleWhen(justScheduledAt, schedule?.now || justScheduledAt)} · see Task Manager`
+                : `✓ ${justQueued} sent to Task Manager · still here to tweak & relaunch`}
             </p>
           ) : (
             <p className="text-center text-[10.5px] leading-relaxed text-faint">
-              {readyCount > 0
+              {readyCount > 0 && scheduling
+                ? "Held on the server until the set time · it launches them by itself"
+                : readyCount > 0
                 ? partner.lionLaunch
                   ? nameChannel === "tool"
                     ? "Queued to HS Task Manager · TOOL builds the ads · starts in 30 min"

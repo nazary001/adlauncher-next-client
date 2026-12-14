@@ -15,6 +15,8 @@
 //      handlers the browser called (in-process, as the job's owner) and reads the very same replies.
 // Relative `.ts` imports only (node --test loads this straight from disk).
 
+import { parseScheduleAt } from "./launch-schedule.ts";
+
 export const QUEUE_SCOPES = ["mo", "aif", "av", "vc", "hs", "gg", "sn", "tt"] as const;
 /** One drawer / one task-manager instance on the client (gg / sn / tt = the Google / Snapchat /
  *  TikTok platform drawers — their waves are queued by their ROUTES, never by the browser). */
@@ -162,6 +164,10 @@ export type QueueJob = {
   idempotent?: boolean;
   /** Claimable only once the clock passes it (a follow-up's next slice). Null / absent = at once. */
   not_before?: number | null;
+  /** A SCHEDULED launch (lib/launch-schedule): the moment the buyer asked for — `not_before` holds
+   *  the same value while the job waits. Null / absent = launched by hand, runs at once. Cleared by
+   *  "Launch now". An older build ignores it and still honours `not_before`, so it runs no sooner. */
+  sched_at?: number | null;
   /** Rail display columns stamped on the queued row beside `row` (Google: adset_id = customer,
    *  ad_id = currency; TikTok the same; Snapchat: gcm = the key the board previewed) and never
    *  nulled by the pump's own patches. */
@@ -372,7 +378,8 @@ export const FOLLOWED_ROW_MAX_OPEN_MS = LION_FOLLOW_MAX_MS + 60 * 60_000;
 // ---- enqueue validation ----
 
 export type EnqueueJobInput = { taskId: string; kind: QueueKind; body: Record<string, unknown>; row: JobRow; account: string | null };
-export type EnqueueInput = { scope: QueueScope; jobs: EnqueueJobInput[] };
+/** `at` = the wave is SCHEDULED for that moment (epoch ms) — absent on a launch pressed by hand. */
+export type EnqueueInput = { scope: QueueScope; jobs: EnqueueJobInput[]; at?: number };
 
 const TASK_ID_RE = /^[\w-]{6,64}$/;
 const str = (v: unknown, max: number): string => (v == null ? "" : String(v)).trim().slice(0, max);
@@ -413,11 +420,22 @@ export function jobMediaUrls(kind: QueueKind, body: Record<string, unknown>): st
  * task id, a body that is not an object, or a creative that never left the browser (a `blob:`
  * object URL, a `pending.local` placeholder) — the tab must finish its uploads before handing over.
  */
-export function parseEnqueue(raw: unknown): { ok: true; value: EnqueueInput } | { ok: false; error: string } {
+export function parseEnqueue(raw: unknown, now: number = Date.now()): { ok: true; value: EnqueueInput } | { ok: false; error: string } {
   if (!isObj(raw)) return { ok: false, error: "bad_request" };
   const scope = raw.scope as QueueScope;
   if (!QUEUE_SCOPES.includes(scope)) return { ok: false, error: "bad_scope" };
-  const list = Array.isArray(raw.jobs) ? raw.jobs : [];
+  // A SCHEDULED wave rides under `scheduled` + `at`, never under `jobs`: a build from before
+  // scheduling (a rollback under an open tab) then answers "no_jobs" instead of launching at once
+  // what the buyer asked to hold. The two lists never mix in one request.
+  const scheduled = Array.isArray(raw.scheduled);
+  if (scheduled && Array.isArray(raw.jobs) && raw.jobs.length > 0) return { ok: false, error: "bad_request" };
+  let schedAt: number | undefined;
+  if (scheduled) {
+    const when = parseScheduleAt(raw.at, now);
+    if (!when.ok) return { ok: false, error: when.error };
+    schedAt = when.at;
+  }
+  const list = scheduled ? (raw.scheduled as unknown[]) : Array.isArray(raw.jobs) ? raw.jobs : [];
   if (list.length === 0) return { ok: false, error: "no_jobs" };
   if (list.length > QUEUE_MAX_JOBS_PER_REQUEST) return { ok: false, error: `too_many_jobs (max ${QUEUE_MAX_JOBS_PER_REQUEST})` };
   const seen = new Set<string>();
@@ -471,7 +489,7 @@ export function parseEnqueue(raw: unknown): { ok: true; value: EnqueueInput } | 
       account: /^\d{5,}$/.test(account) ? account : null,
     });
   }
-  return { ok: true, value: { scope, jobs } };
+  return { ok: true, value: schedAt === undefined ? { scope, jobs } : { scope, jobs, at: schedAt } };
 }
 
 // ---- task-row writes (the drawer's view of a job) ----
@@ -483,7 +501,7 @@ type RowPatch = Record<string, unknown>;
 const SRV = { srv: 1 } as const;
 
 /** The row a job is born with. A rail's display columns (`row_extra`) land on top of the nulls. */
-export function queuedRow(job: Pick<QueueJob, "kind" | "partner" | "row" | "queued_at"> & Pick<QueueJob, "row_extra">): RowPatch {
+export function queuedRow(job: Pick<QueueJob, "kind" | "partner" | "row" | "queued_at"> & Pick<QueueJob, "row_extra" | "sched_at">): RowPatch {
   return {
     ...SRV,
     retry: 0,
@@ -503,6 +521,9 @@ export function queuedRow(job: Pick<QueueJob, "kind" | "partner" | "row" | "queu
     queued_at: job.queued_at,
     started_at: null,
     finished_at: null,
+    // A scheduled launch says when it is due (the drawers read it); a launch pressed by hand — and a
+    // scheduled one sent on its way with "Launch now" — carries none.
+    scheduled_at: job.sched_at ?? null,
     ...(job.row_extra ?? {}),
   };
 }
@@ -884,11 +905,17 @@ export function handlerBody(job: Pick<QueueJob, "kind" | "body" | "job_id">): Re
 
 // ---- wire contract of POST /api/launch-queue (shared by the route and the browser) ----
 
-export type QueueEnqueueRequest = { action?: "enqueue"; scope: QueueScope; jobs: Array<{ taskId: string; kind: QueueKind; body: Record<string, unknown>; row: Partial<JobRow>; account?: string | null }> };
+export type QueueWireJob = { taskId: string; kind: QueueKind; body: Record<string, unknown>; row: Partial<JobRow>; account?: string | null };
+export type QueueEnqueueRequest = { action?: "enqueue"; scope: QueueScope; jobs: QueueWireJob[] };
+/** A SCHEDULED wave: the same jobs under `scheduled`, due at `at` (epoch ms) — see parseEnqueue. */
+export type QueueScheduleRequest = { action?: "enqueue"; scope: QueueScope; at: number; scheduled: QueueWireJob[] };
 export type QueueRetryRequest = { action: "retry"; taskIds: string[] };
-/** Cancel the caller's own QUEUED jobs: the listed ones, or every queued job of a scope. */
+/** Cancel the caller's own QUEUED jobs: the listed ones, or every queued job of a scope (a scope
+ *  cancel leaves the SCHEDULED ones alone — they are canceled by id). */
 export type QueueCancelRequest = { action: "cancel"; taskIds?: string[]; scope?: QueueScope };
-export type QueueRequest = QueueEnqueueRequest | QueueRetryRequest | QueueCancelRequest;
+/** Send the caller's own SCHEDULED, still waiting jobs on their way at once. */
+export type QueueNowRequest = { action: "now"; taskIds: string[] };
+export type QueueRequest = QueueEnqueueRequest | QueueScheduleRequest | QueueRetryRequest | QueueCancelRequest | QueueNowRequest;
 
 export type QueueEnqueueResponse =
   | { ok: true; accepted: string[]; failed: Array<{ taskId: string; error: string }> }

@@ -122,11 +122,15 @@ export const TASK_FIELDS = [
   // carries them has them stripped in upsertTaskRow.
   "srv",
   "retry",
+  // A SCHEDULED launch (lib/launch-schedule, 2026-12-14): the moment (epoch ms) the queue holds the
+  // job until — the drawers show "Scheduled · tomorrow 03:00" from it. Null on every launch pressed
+  // by hand. Server-stamped only, like the two flags above.
+  "scheduled_at",
 ] as const;
 
 /** biginteger columns — stored as Numbers (CONVENTIONS §2 typing) so the window `$gte` and the sort
  *  compare numbers with numbers; a numeric string from an older client is coerced, never kept. */
-const TASK_BIGINT = ["queued_at", "started_at", "finished_at"] as const;
+const TASK_BIGINT = ["queued_at", "started_at", "finished_at", "scheduled_at"] as const;
 
 /** Every schema attribute a fresh row carries (nulls for the unset ones, the enum default for status)
  *  — other readers of this collection index the keys directly, so a new row has the same shape as a
@@ -152,6 +156,7 @@ const TASK_ROW_DEFAULTS: Record<string, unknown> = {
   queued_at: null,
   started_at: null,
   finished_at: null,
+  scheduled_at: null,
 };
 
 export type TaskRowData = Record<string, unknown>;
@@ -244,6 +249,7 @@ export async function upsertTaskRow(
   if (client) {
     delete incoming.srv;
     delete incoming.retry;
+    delete incoming.scheduled_at;
   }
   const data: TaskRowData = { ...typeTaskFields(pickTaskFields(incoming)), task_id: taskId, owner: user };
   try {

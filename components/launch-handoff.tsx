@@ -26,6 +26,7 @@ import { useSnapTaskManager } from "@/components/snap-task-manager";
 import { useTiktokTaskManager } from "@/components/tiktok-task-manager";
 import { useUnloadGuard } from "@/components/upload-guard";
 import { CheckIcon, RetryIcon, TasksIcon, XIcon } from "@/components/icons";
+import { scheduleWhen } from "@/lib/launch-schedule";
 import {
   demandMap,
   initialHandoffState,
@@ -279,6 +280,13 @@ function HandoffOverlay({
   const accepted = items.filter((i) => i.phase === "accepted").length;
   const anyPending = items.some((i) => PENDING(i.phase));
   const done = total > 0 && accepted === total; // clean finish: everything with the server (no failures)
+  // A wave of SCHEDULED launches (lib/launch-schedule): the server holds them until their moment —
+  // the finish says when, not "launches continue".
+  const schedAts = items.map((i) => i.scheduledAt).filter((x): x is number => typeof x === "number");
+  const allScheduled = total > 0 && schedAts.length === total;
+  const firstSchedAt = schedAts.length > 0 ? Math.min(...schedAts) : null;
+  // "today" / "tomorrow" are read against the click that handed the wave over (a render reads no clock).
+  const handedAt = items.length > 0 ? Math.max(...items.map((i) => i.addedAt)) : 0;
   // Nothing is moving any more, yet not everything arrived: the screen must say so in its header —
   // a spinner over "Handing over…" would read as "still working" while it waits for the buyer.
   const notHanded = items.filter((i) => i.phase === "failed").length;
@@ -387,7 +395,9 @@ function HandoffOverlay({
                 aria-live="polite"
               >
                 {done
-                  ? "Handed to the server"
+                  ? allScheduled
+                    ? "Scheduled on the server"
+                    : "Handed to the server"
                   : stalled
                     ? allUnsure
                       ? notHanded === 1
@@ -433,7 +443,9 @@ function HandoffOverlay({
             ) : done ? (
               <p className="mb-3 flex items-center gap-2 text-[12px] font-medium text-launch2">
                 <CheckIcon className="h-3.5 w-3.5 shrink-0" />
-                All set — launches continue on our server. You can close this tab.
+                {allScheduled && firstSchedAt != null
+                  ? `All set — the server starts ${total === 1 ? "it" : "them"} ${scheduleWhen(firstSchedAt, handedAt)} by itself. You can close this tab.`
+                  : "All set — launches continue on our server. You can close this tab."}
               </p>
             ) : (
               <p className="mb-3 text-[12px] font-medium text-danger">
@@ -644,7 +656,7 @@ const HandoffRow = memo(function HandoffRow({
               </button>
             </>
           ) : (
-            <StateChip phase={item.phase} pct={pct} preparing={preparing} />
+            <StateChip phase={item.phase} pct={pct} preparing={preparing} scheduled={typeof item.scheduledAt === "number"} />
           )}
         </div>
       </div>
@@ -661,14 +673,14 @@ const HandoffRow = memo(function HandoffRow({
   );
 });
 
-function StateChip({ phase, pct, preparing }: { phase: HandoffItem["phase"]; pct: number; preparing: boolean }) {
+function StateChip({ phase, pct, preparing, scheduled = false }: { phase: HandoffItem["phase"]; pct: number; preparing: boolean; scheduled?: boolean }) {
   if (phase === "accepted") {
     return (
       <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] font-medium text-launch2">
         <svg key="ok" viewBox="0 0 24 24" className="handoff-check-draw h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
           <path d="M20 6 9 17l-5-5" pathLength={1} />
         </svg>
-        With the server
+        {scheduled ? "Scheduled" : "With the server"}
       </span>
     );
   }

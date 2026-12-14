@@ -13,6 +13,7 @@ import type { Document, Filter } from "mongodb";
 import { coll, isDupKey } from "./mongo.ts";
 import { STORE_TIMEOUT_MS, bounded, dupKeyOn, insertFresh } from "./store.ts";
 import {
+  FOLLOW_KINDS,
   FOLLOW_REQUEUE_DELAY_MS,
   IDEMPOTENT_MAX_ATTEMPTS,
   INTERRUPTED_MSG,
@@ -36,7 +37,7 @@ const REAP_MAX = 50;
 /** What a new job needs; the store adds status "queued", attempts 0, the leases, timestamps, the
  *  Strapi-style envelope (lib/store.ts insertFresh) and `expire_at` (JOB_TTL_MS, TTL index). */
 export type NewJob = Pick<QueueJob, "job_id" | "owner" | "role" | "sub" | "scope" | "kind" | "lane" | "partner" | "account" | "body" | "row" | "seq" | "queued_at"> &
-  Partial<Pick<QueueJob, "v" | "build" | "group" | "idempotent" | "not_before" | "row_extra">>;
+  Partial<Pick<QueueJob, "v" | "build" | "group" | "idempotent" | "not_before" | "sched_at" | "row_extra">>;
 
 /** A queued job is claimable only once its `not_before` (a follow-up's next slice) has passed;
  *  a job without one — every submit — is due at once. `null` matches an absent field too. */
@@ -106,6 +107,7 @@ function toJob(doc: Document): QueueJob {
     group: doc.group == null ? null : String(doc.group),
     idempotent: doc.idempotent === true,
     not_before: doc.not_before == null ? null : Number(doc.not_before),
+    sched_at: doc.sched_at == null ? null : Number(doc.sched_at) || null,
     row_extra: doc.row_extra && typeof doc.row_extra === "object" ? (doc.row_extra as Record<string, string>) : null,
   };
 }
@@ -156,6 +158,7 @@ export async function insertJob(job: NewJob): Promise<"inserted" | "duplicate"> 
       group: job.group ?? null,
       idempotent: job.idempotent === true,
       not_before: job.not_before ?? null,
+      sched_at: job.sched_at ?? null,
       row_extra: job.row_extra ?? null,
       // TTL: documents age out JOB_TTL_MS after they were queued (index on expire_at).
       expire_at: new Date(job.queued_at + JOB_TTL_MS),
@@ -423,7 +426,18 @@ export async function cancelQueuedJobs(owner: string, sel: { jobIds?: string[]; 
     // No ids → resolve every queued job of the owner in the scope, THEN cancel each atomically (a
     // blanket updateMany could not report which jobs it actually moved from queued, and the client
     // needs that list).
-    const filter: Filter<Document> = { owner, status: "queued" };
+    // A SCHEDULED job that is not due yet is not part of "everything queued": it waits on purpose,
+    // perhaps for days, and is canceled by id (its own Cancel, "Cancel scheduled") — a blanket
+    // "Cancel queued" pressed over today's wave must not take tomorrow's with it.
+    // Nor is a wave's FOLLOW-UP part of it: it is the server's own settle pass, it has no row, and
+    // without it the wave's sent rows would never learn how they ended (a scheduled wave's
+    // follow-up waits queued for as long as the wave does — found on the bench 14.12).
+    const filter: Filter<Document> = {
+      owner,
+      status: "queued",
+      kind: { $nin: [...FOLLOW_KINDS] },
+      $or: [{ sched_at: null }, { sched_at: { $lte: now } }],
+    };
     if (sel.scope) filter.scope = sel.scope;
     const docs = await bounded(
       c.find(filter, { projection: { _id: 0, job_id: 1 }, maxTimeMS: STORE_TIMEOUT_MS }).toArray(),
@@ -444,6 +458,70 @@ export async function cancelQueuedJobs(owner: string, sel: { jobIds?: string[]; 
     if (doc) out.push(toJob(doc));
   }
   return out;
+}
+
+/**
+ * "Launch now" on the OWNER's SCHEDULED jobs that still wait: the hold is lifted (`not_before` and
+ * `sched_at` cleared) and the job goes to the back of what is due in its lane. Atomic per job — a
+ * job the pump claimed first, or one that was never scheduled, is simply absent from the answer.
+ * `rewrite` may hand back a new body and row for the job as it leaves its schedule (the day in its
+ * name — lib/launch-schedule redatedForNow); it is written in the SAME update that lifts the hold,
+ * so the pump can never run the job between the two. null = leave the job as it is.
+ */
+export async function launchScheduledNow(
+  owner: string,
+  jobIds: string[],
+  now: number,
+  rewrite?: (job: QueueJob) => { body: unknown; row: Record<string, unknown> } | null,
+): Promise<QueueJob[]> {
+  if (jobIds.length === 0) return [];
+  const c = await coll(LAUNCH_JOBS);
+  const out: QueueJob[] = [];
+  for (let i = 0; i < jobIds.length; i++) {
+    const held: Filter<Document> = { job_id: jobIds[i], owner, status: "queued", sched_at: { $gt: 0 } };
+    let patch: { body: unknown; row: Record<string, unknown> } | null = null;
+    if (rewrite) {
+      const cur = await bounded(c.findOne(held, { maxTimeMS: STORE_TIMEOUT_MS }), "launch-jobs launch now read");
+      if (!cur) continue;
+      patch = rewrite(toJob(cur));
+      // The write below must meet the job exactly as it was read: same schedule, still held.
+      held.sched_at = cur.sched_at;
+    }
+    const doc = await bounded(
+      c.findOneAndUpdate(
+        held,
+        { $set: { not_before: null, sched_at: null, seq: now * 1000 + i, ...(patch ? { body: patch.body, row: patch.row } : {}), updatedAt: new Date() } },
+        { returnDocument: "after" },
+      ),
+      "launch-jobs launch now",
+    );
+    if (doc) out.push(toJob(doc));
+  }
+  return out;
+}
+
+/**
+ * Bring the follow-ups of these waves forward to `notBefore` (a scheduled wave's follow-up sleeps
+ * until the wave's own moment — once its shots are sent early it has work at once). Only ever
+ * EARLIER, only a follow-up that is still queued. Returns the lanes that now hold due work.
+ */
+export async function pullFollowUps(groups: string[], notBefore: number): Promise<string[]> {
+  const ids = [...new Set(groups.filter(Boolean))].map((g) => `fol-${g}`);
+  if (ids.length === 0) return [];
+  const c = await coll(LAUNCH_JOBS);
+  const lanes: string[] = [];
+  for (const id of ids) {
+    const doc = await bounded(
+      c.findOneAndUpdate(
+        { job_id: id, status: "queued", not_before: { $gt: notBefore } },
+        { $set: { not_before: notBefore, seq: notBefore * 1000, updatedAt: new Date() } },
+        { returnDocument: "after" },
+      ),
+      "launch-jobs follow-up pull",
+    );
+    if (doc) lanes.push(String(doc.lane));
+  }
+  return [...new Set(lanes)];
 }
 
 /**
@@ -568,14 +646,16 @@ export async function lanesNeedingPump(now: number): Promise<string[]> {
 }
 
 /** How many QUEUED jobs wait per ad account (jobs with a known `account` only) — folded into the
- *  launch-limit picture so every buyer sees capacity net of what is already on its way. */
-export async function queuedDemandByAccount(): Promise<Record<string, number>> {
+ *  launch-limit picture so every buyer sees capacity net of what is already on its way. Only what
+ *  is due by `dueBefore`: a launch SCHEDULED for tomorrow takes nothing from today's window (it
+ *  joins this picture once its moment is one limit window away). */
+export async function queuedDemandByAccount(dueBefore: number): Promise<Record<string, number>> {
   const c = await coll(LAUNCH_JOBS);
   const rows = await bounded(
     c
       .aggregate(
         [
-          { $match: { status: "queued", account: { $nin: [null, ""] } } },
+          { $match: { status: "queued", account: { $nin: [null, ""] }, $or: [{ not_before: null }, { not_before: { $lte: dueBefore } }] } },
           { $group: { _id: "$account", n: { $sum: 1 } } },
         ],
         { maxTimeMS: STORE_TIMEOUT_MS },
@@ -587,6 +667,34 @@ export async function queuedDemandByAccount(): Promise<Record<string, number>> {
   for (const r of rows) {
     if (r._id == null || r._id === "") continue;
     out[String(r._id)] = Number(r.n) || 0;
+  }
+  return out;
+}
+
+/** The launches SCHEDULED per ad account that are not due before `after`, grouped by their moment —
+ *  what a board needs to keep a second scheduled wave from over-filling one account's window
+ *  (lib/launch-schedule scheduledAround). At most 500 groups (a wave shares one moment). */
+export async function scheduledDemandByAccount(after: number): Promise<Array<{ account: string; at: number; n: number }>> {
+  const c = await coll(LAUNCH_JOBS);
+  const rows = await bounded(
+    c
+      .aggregate(
+        [
+          { $match: { status: "queued", account: { $nin: [null, ""] }, sched_at: { $gt: 0 }, not_before: { $gt: after } } },
+          { $group: { _id: { account: "$account", at: "$not_before" }, n: { $sum: 1 } } },
+          { $limit: 500 },
+        ],
+        { maxTimeMS: STORE_TIMEOUT_MS },
+      )
+      .toArray(),
+    "launch-jobs scheduled demand",
+  );
+  const out: Array<{ account: string; at: number; n: number }> = [];
+  for (const r of rows) {
+    const account = String(r._id?.account ?? "");
+    const at = Number(r._id?.at);
+    if (!account || !Number.isFinite(at)) continue;
+    out.push({ account, at, n: Number(r.n) || 0 });
   }
   return out;
 }
@@ -626,7 +734,9 @@ export async function queueHealth(): Promise<{ sweptAt: number | null; oldestQue
   const now = Date.now();
   const [beacon, oldest, overdue] = await Promise.all([
     readBeacon(),
-    bounded(jobs.find({ status: "queued" }, { projection: { _id: 0, queued_at: 1 }, sort: { queued_at: 1 }, limit: 1, maxTimeMS: STORE_TIMEOUT_MS }).toArray(), "launch-jobs oldest queued"),
+    // Only a job that is DUE waits on the sweep: a scheduled launch (or a follow-up between two
+    // slices) is waiting for its own moment, not for a pump.
+    bounded(jobs.find({ status: "queued", ...due(now) }, { projection: { _id: 0, queued_at: 1 }, sort: { queued_at: 1 }, limit: 1, maxTimeMS: STORE_TIMEOUT_MS }).toArray(), "launch-jobs oldest queued"),
     // A running job whose lease ran out past the reap grace and that nobody reaped: the one stranded
     // job a queued backlog never shows (a single launch whose pump died while the sweep is down).
     bounded(

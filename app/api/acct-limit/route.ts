@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { sessionFromCookieHeader } from "@/lib/session";
 import { acctLimitSnapshot } from "@/lib/acct-limit";
-import { queueHealth, queuedDemandByAccount } from "@/lib/launch-queue-store";
+import { queueHealth, queuedDemandByAccount, scheduledDemandByAccount } from "@/lib/launch-queue-store";
 import type { QueueHealth } from "@/lib/launch-queue-types";
 import { legacyBuildField, releaseOf } from "@/lib/build-update";
 
@@ -22,11 +22,23 @@ export async function GET(req: Request): Promise<NextResponse> {
     // folds this — plus its own not-yet-accepted hand-off items — into countFor, so a second wave can't
     // over-queue an account the first is still waiting to fill. Best effort: a failure leaves it {} and
     // the route still answers ok (the server-side slot claim stays the only authority).
+    // Only what is due within one limit window: a launch SCHEDULED for later (lib/launch-schedule)
+    // takes nothing from the window that is open now. Those are listed apart, by account and moment
+    // (`scheduled`) — a board uses them to keep a second scheduled wave from over-filling the same
+    // account at the same time.
+    const now = Date.now();
+    const horizon = now + snap.windowMs;
     let queued: Record<string, number> = {};
     try {
-      queued = await queuedDemandByAccount();
+      queued = await queuedDemandByAccount(horizon);
     } catch {
       queued = {};
+    }
+    let scheduled: Array<{ account: string; at: number; n: number }> = [];
+    try {
+      scheduled = await scheduledDemandByAccount(horizon);
+    } catch {
+      scheduled = [];
     }
     // When the queue's every-minute sweep last ran and since when its oldest job has been waiting —
     // so every open tab can say so when the sweep stops (best effort, like `queued`).
@@ -43,7 +55,7 @@ export async function GET(req: Request): Promise<NextResponse> {
     // The env read is LITERAL on purpose (next.config `env` values are build-time replacements).
     const release = releaseOf(process.env.NEXT_PUBLIC_BUILD_STAMP);
     return NextResponse.json(
-      { ok: true, build: legacyBuildField(release), release, ...snap, queued, queue },
+      { ok: true, build: legacyBuildField(release), release, ...snap, queued, scheduled, queue },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (e) {

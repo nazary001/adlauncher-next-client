@@ -33,6 +33,9 @@ export type LaunchTask = {
   optimisticAt?: number;
   startedAt?: number;
   finishedAt?: number;
+  /** A SCHEDULED launch (lib/launch-schedule): the moment the server holds the job until. Absent
+   *  on a launch pressed by hand. */
+  scheduledAt?: number;
   /** Server-side updatedAt (ms) of the Strapi row — the liveness signal behind `stale`. */
   updatedMs?: number;
   /** Created this session (has its input → can be retried). Restored rows are false. Legacy field
@@ -50,8 +53,9 @@ export type LaunchTask = {
   account?: string;
 };
 
-/** A task with its display status resolved against owner liveness. */
-export type ViewTask = LaunchTask & { eff: EffStatus };
+/** A task with its display status resolved against owner liveness. `held` = a queued row the
+ *  server is holding for its scheduled moment (isHeldForSchedule) — shown as "Scheduled". */
+export type ViewTask = LaunchTask & { eff: EffStatus; held?: boolean };
 
 /** An owner counts as live while ANY of their rows was written within this window. The running
  *  task heartbeats every ~25s (60s in throttled hidden tabs) and the server writes every stage,
@@ -99,6 +103,7 @@ export function fromRemote(r: Record<string, unknown>): LaunchTask {
     queuedAt: n(r.queued_at) ?? Date.now(),
     startedAt: n(r.started_at),
     finishedAt: n(r.finished_at),
+    scheduledAt: n(r.scheduled_at) || undefined,
     updatedMs: n(r.updated_ms),
     srv: flag(r.srv) || undefined,
     retry: flag(r.retry) || undefined,
@@ -173,6 +178,12 @@ export const CANCELED_STAGE = "canceled";
  *  shows it neutrally ("Canceled") rather than as a failure, with Retry when the row allows it. */
 export function isCanceled(t: Pick<LaunchTask, "status" | "stage">): boolean {
   return t.status === "error" && t.stage === CANCELED_STAGE;
+}
+
+/** A queued row the server is HOLDING for its scheduled moment (not yet due) — shown as "Scheduled"
+ *  with its own Launch now / Cancel, and left alone by the blanket "Cancel queued". */
+export function isHeldForSchedule(t: { status: string; scheduledAt?: number | null }, now: number): boolean {
+  return t.status === "queued" && typeof t.scheduledAt === "number" && t.scheduledAt > now;
 }
 
 /** Deterministic hue for an owner chip (stable across sessions/users). */

@@ -20,6 +20,7 @@ import {
   FOLLOW_GAVE_UP_MSG,
   FOLLOW_SLICE_MS,
   SCOPE_PARTNER,
+  TT_FOLLOW_MAX_MS,
   type Defer,
   type JobOutcome,
   type JobRunner,
@@ -138,6 +139,17 @@ const runTiktokFollow: JobRunner = async (job, ctx) => {
   );
   const stillSubmitting = submits.some((j) => j.status === "queued" || j.status === "running");
   if (res.pending.length === 0 && !stillSubmitting) return followDone(job);
+  // A SCHEDULED wave whose remaining shots are all still held (some were sent early with "Launch
+  // now", the rest wait for their moment): nothing to settle until the first of them goes out —
+  // sleep until then instead of waking every 20 s for hours, and count the cap from the last one.
+  const nowMs = ctx.now();
+  const held = submits.filter((j) => j.status === "queued" && (j.not_before ?? 0) > nowMs);
+  const moving = submits.some((j) => j.status === "running" || (j.status === "queued" && (j.not_before ?? 0) <= nowMs));
+  if (res.pending.length === 0 && held.length > 0 && !moving) {
+    const first = Math.min(...held.map((j) => Number(j.not_before)));
+    const last = Math.max(...held.map((j) => Number(j.not_before)));
+    return again(first + FOLLOW_DEFER_MS, { ...body, until: Math.max(body.until, last + TT_FOLLOW_MAX_MS) });
+  }
   if (ctx.now() >= body.until) {
     ctx.log(`tt follow ${body.waveId}: ${res.pending.length} task(s) still building at the cap — their rows stay "Sent to LION"`);
     return followDone(job);

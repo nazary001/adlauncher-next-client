@@ -23,16 +23,18 @@ import {
   effStatusOf,
   fromRemote,
   isCanceled,
+  isHeldForSchedule,
   mergeShared,
   ownerHue,
   ownerLastWrite,
 } from "@/lib/task-view";
 import type { QueueKind, QueueScope } from "@/lib/launch-queue-types";
-import { cancelQueued, isHandoffUnconfirmed, retryQueued, sendToQueue } from "./launch-queue-client";
+import { cancelQueued, isHandoffUnconfirmed, launchNowQueued, retryQueued, sendToQueue } from "./launch-queue-client";
+import { scheduleIn, scheduleWhen } from "@/lib/launch-schedule";
 import { ensureCreativeUploaded } from "./creative-uploads";
 import { handoffBegin, handoffPatch, useHandoffItems, useHandoffPending } from "./launch-handoff";
 import type { SessionUser } from "./user-menu";
-import { AlertIcon, CheckIcon, CopyIcon, RetryIcon, RocketIcon, TasksIcon, XIcon } from "./icons";
+import { AlertIcon, CalendarIcon, CheckIcon, CopyIcon, RetryIcon, RocketIcon, TasksIcon, XIcon } from "./icons";
 
 export type { LaunchTask } from "@/lib/task-view";
 
@@ -139,6 +141,9 @@ export type EnqueueArgs = {
   gcm: string;
   geo: string;
   budget: string;
+  /** A SCHEDULED launch (lib/launch-schedule): the moment (epoch ms) the server holds it until and
+   *  then starts it by itself. Absent = launch at once. */
+  at?: number;
 };
 
 export type CloneEnqueueArgs = {
@@ -169,6 +174,9 @@ type TaskManagerValue = {
     error: number;
     active: number;
     total: number;
+    /** Launches the server holds for their scheduled moment — NOT part of queued / active: nothing
+     *  is happening to them yet. */
+    scheduled: number;
     /** What still depends on THIS tab: campaigns of this scope still uploading their creatives or
      *  being handed over (useHandoffPending). Once the server accepts a job, nothing here holds the
      *  page — the server runs it. 0 the rest of the time. */
@@ -187,8 +195,12 @@ type TaskManagerValue = {
   retryAll: () => void;
   /** Cancel one own QUEUED server row before it starts. */
   cancel: (id: string) => void;
-  /** Cancel every own queued server row of this scope. */
+  /** Cancel every own queued server row of this scope (scheduled ones are left alone). */
   cancelAllQueued: () => void;
+  /** Send one own SCHEDULED row on its way at once, ahead of its time. */
+  launchNow: (id: string) => void;
+  /** Cancel every own scheduled row of this scope that still waits for its moment. */
+  cancelScheduled: () => void;
 };
 
 const Ctx = createContext<TaskManagerValue | null>(null);
@@ -576,7 +588,7 @@ function TaskManagerCore({
 
       const run = async () => {
         try {
-          handoffBegin([{ id, scope: scope.queueScope, label: args.name, sub: `${args.geo} · $${moneyLabel(args.budget)}`, sources, account }]);
+          handoffBegin([{ id, scope: scope.queueScope, label: args.name, sub: `${args.geo} · $${moneyLabel(args.budget)}`, sources, account, scheduledAt: args.at }]);
           // Usually already done — the Dropzone started each upload at attach; this just takes the
           // remote URL (or finishes a straggler). A dead handle / expired login / network failure
           // rejects here with a complete, creative-named sentence (creative-uploads).
@@ -610,11 +622,12 @@ function TaskManagerCore({
             body,
             row: { name: args.name, gcm: args.gcm, geo: args.geo, budget: args.budget, bid: bid ?? "" },
             account: account ?? null,
-          });
+          }, args.at);
           handoffPatch(id, { phase: "accepted" });
           addOptimistic({
             id,
             kind: "launch",
+            ...(args.at != null ? { scheduledAt: args.at } : {}),
             owner: me,
             name: args.name,
             partner: args.partnerId,
@@ -701,7 +714,7 @@ function TaskManagerCore({
     const merged: LaunchTask[] = [...tasks];
     for (const row of optimistic) if (!have.has(row.id)) merged.push(row);
     merged.sort((a, b) => b.queuedAt - a.queuedAt || (a.id < b.id ? 1 : -1));
-    return merged.map((t) => ({ ...t, eff: effStatusOf(t, lastWrite, estNow) }));
+    return merged.map((t) => ({ ...t, eff: effStatusOf(t, lastWrite, estNow), held: isHeldForSchedule(t, estNow) }));
   }, [tasks, optimistic, nowTick, skew]);
 
   const viewRef = useRef<ViewTask[]>([]);
@@ -716,14 +729,16 @@ function TaskManagerCore({
     let queued = 0,
       running = 0,
       done = 0,
-      error = 0;
+      error = 0,
+      scheduled = 0;
     for (const t of view) {
-      if (t.eff === "queued") queued++;
+      if (t.held) scheduled++; // waits for its moment — neither queued nor active yet
+      else if (t.eff === "queued") queued++;
       else if (t.eff === "running") running++;
       else if (t.eff === "done") done++;
       else error++; // real errors + stale/interrupted + canceled
     }
-    return { queued, running, done, error, active: queued + running, total: view.length, inFlight };
+    return { queued, running, done, error, active: queued + running, total: view.length, scheduled, inFlight };
   }, [view, inFlight]);
 
   // ---- owner actions: retry / cancel are server actions now (no client decides retry safety) ----
@@ -771,6 +786,26 @@ function TaskManagerCore({
       .catch((e) => setActionError(errMsg(e)));
   }, [scope.queueScope, loadRemote]);
 
+  const launchNow = useCallback(
+    (id: string) => {
+      const t = viewRef.current.find((x) => x.id === id);
+      if (!t || !t.held || !t.srv || !isOwn(t)) return;
+      launchNowQueued([id])
+        .then(() => loadRemote())
+        .catch((e) => setActionError(errMsg(e)));
+    },
+    [isOwn, loadRemote],
+  );
+
+  // By id, never by scope: the scope-wide cancel deliberately skips scheduled jobs.
+  const cancelScheduled = useCallback(() => {
+    const ids = viewRef.current.filter((t) => t.held && t.srv && isOwn(t)).map((t) => t.id);
+    if (ids.length === 0) return;
+    cancelQueued({ taskIds: ids })
+      .then(() => loadRemote())
+      .catch((e) => setActionError(errMsg(e)));
+  }, [isOwn, loadRemote]);
+
   const value: TaskManagerValue = {
     tasks: view,
     counts,
@@ -783,6 +818,8 @@ function TaskManagerCore({
     retryAll,
     cancel,
     cancelAllQueued,
+    launchNow,
+    cancelScheduled,
   };
 
   // No floating pill / leave-page confirm here any more: the hand-off host (LaunchHandoffHost,
@@ -859,6 +896,15 @@ function TasksButtonCore({ tm, label }: { tm: TaskManagerValue; label: string })
         >
           {badge}
         </span>
+      ) : counts.scheduled > 0 ? (
+        // Nothing running, nothing failed — but launches wait for their scheduled time.
+        <span
+          title={`${counts.scheduled} scheduled`}
+          className="flex h-4 items-center gap-0.5 rounded-full border border-accent/40 px-1 font-mono text-[10px] font-semibold text-[#9db8ff]"
+        >
+          <CalendarIcon className="h-2.5 w-2.5" />
+          {counts.scheduled}
+        </span>
       ) : null}
     </button>
   );
@@ -866,7 +912,7 @@ function TasksButtonCore({ tm, label }: { tm: TaskManagerValue; label: string })
 
 // ---------- drawer panel ----------
 
-type Filter = "all" | "active" | "done" | "error";
+type Filter = "all" | "active" | "scheduled" | "done" | "error";
 type KindFilter = "all" | "launch" | "clone";
 
 function fmtElapsed(ms: number): string {
@@ -874,14 +920,18 @@ function fmtElapsed(ms: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-const inBucket = (eff: EffStatus, f: Filter): boolean =>
+const inBucket = (t: ViewTask, f: Filter): boolean =>
   f === "all"
     ? true
-    : f === "active"
-      ? eff === "queued" || eff === "running"
-      : f === "error"
-        ? eff === "error" || eff === "stale"
-        : eff === f;
+    : f === "scheduled"
+      ? !!t.held
+      : t.held
+        ? false // a scheduled row lives in its own bucket until its moment
+        : f === "active"
+          ? t.eff === "queued" || t.eff === "running"
+          : f === "error"
+            ? t.eff === "error" || t.eff === "stale"
+            : t.eff === f;
 
 function TaskManagerPanel({
   tm,
@@ -894,17 +944,20 @@ function TaskManagerPanel({
   actionError: string | null;
   onDismissActionError: () => void;
 }) {
-  const { tasks, counts, me, open, setOpen, retry, retryAll, cancel, cancelAllQueued } = tm;
+  const { tasks, counts, me, open, setOpen, retry, retryAll, cancel, cancelAllQueued, launchNow, cancelScheduled } = tm;
   const [filter, setFilter] = useState<Filter>("all");
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const [mineOnly, setMineOnly] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
+  // The clock behind the rows: fast while something runs (elapsed timers), slow while launches only
+  // wait for their scheduled moment (the "in 2 h 5 min" line), off otherwise.
+  const ticking = counts.running > 0 ? 500 : counts.scheduled > 0 ? 15_000 : 0;
   useEffect(() => {
-    if (!open || counts.running === 0) return;
-    const t = setInterval(() => setNow(Date.now()), 500);
+    if (!open || ticking === 0) return;
+    const t = setInterval(() => setNow(Date.now()), ticking);
     return () => clearInterval(t);
-  }, [open, counts.running]);
+  }, [open, ticking]);
 
   useEffect(() => {
     if (!open) return;
@@ -922,20 +975,27 @@ function TaskManagerPanel({
   // Retry safety is the server's call: an own failed/canceled row it flagged `retry` is retryable.
   const retryable = tasks.filter((t) => t.status === "error" && t.retry && isMine(t)).length;
   // Own queued server rows can be canceled before they start.
-  const cancelable = tasks.filter((t) => t.eff === "queued" && t.srv && isMine(t)).length;
+  const cancelable = tasks.filter((t) => t.eff === "queued" && !t.held && t.srv && isMine(t)).length;
+  // Own scheduled rows that still wait — canceled apart from the queue (one press must never take both).
+  const scheduledMine = tasks.filter((t) => t.held && t.srv && isMine(t)).length;
 
   // Mine toggle → kind split (New launches vs Duplicates) → status filter within that split.
   const scoped = mineOnly ? tasks.filter(isMine) : tasks;
   const kindTasks = kindFilter === "all" ? scoped : scoped.filter((t) => t.kind === kindFilter);
-  const kc = { queued: 0, running: 0, done: 0, error: 0 };
+  const kc = { queued: 0, running: 0, done: 0, error: 0, scheduled: 0 };
   for (const t of kindTasks) {
-    if (t.eff === "queued") kc.queued++;
+    if (t.held) kc.scheduled++;
+    else if (t.eff === "queued") kc.queued++;
     else if (t.eff === "running") kc.running++;
     else if (t.eff === "done") kc.done++;
     else kc.error++;
   }
 
-  const shown = kindTasks.filter((t) => inBucket(t.eff, filter));
+  // The Scheduled tab exists only while something is scheduled; if the last one leaves, fall back to All.
+  const bucket: Filter = filter === "scheduled" && kc.scheduled === 0 ? "all" : filter;
+  const picked = kindTasks.filter((t) => inBucket(t, bucket));
+  // Scheduled reads as a timetable: the soonest first.
+  const shown = bucket === "scheduled" ? picked.slice().sort((a, b) => (a.scheduledAt ?? 0) - (b.scheduledAt ?? 0)) : picked;
 
   const kinds: { key: KindFilter; label: string; icon: React.ReactNode; n: number }[] = [
     { key: "all", label: "All", icon: null, n: scoped.length },
@@ -946,6 +1006,7 @@ function TaskManagerPanel({
   const tabs: { key: Filter; label: string; n: number }[] = [
     { key: "all", label: "All", n: kindTasks.length },
     { key: "active", label: "Active", n: kc.queued + kc.running },
+    ...(kc.scheduled > 0 ? [{ key: "scheduled" as const, label: "Scheduled", n: kc.scheduled }] : []),
     { key: "done", label: "Done", n: kc.done },
     { key: "error", label: "Failed", n: kc.error },
   ];
@@ -1023,6 +1084,7 @@ function TaskManagerPanel({
 
         {/* summary strip — reflects the selected split */}
         <div className="flex items-center gap-1.5 border-b border-line px-4 py-2.5">
+          {kc.scheduled > 0 ? <Stat label="Scheduled" n={kc.scheduled} tone="text-[#9db8ff]" /> : null}
           <Stat label="Queued" n={kc.queued} tone="text-dim" />
           <Stat label="Running" n={kc.running} tone="text-[#9db8ff]" />
           <Stat label="Done" n={kc.done} tone="text-launch2" />
@@ -1030,15 +1092,15 @@ function TaskManagerPanel({
         </div>
 
         {/* filter tabs + mine toggle */}
-        <div className="flex items-center gap-1 px-3 pt-3">
+        <div className="flex flex-wrap items-center gap-1 px-3 pt-3">
           {tabs.map((tab) => (
             <button
               key={tab.key}
               type="button"
               onClick={() => setFilter(tab.key)}
               className={
-                "flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium transition-colors duration-150 " +
-                (filter === tab.key ? "bg-raise text-ink" : "text-faint hover:text-dim")
+                "flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-colors duration-150 " +
+                (bucket === tab.key ? "bg-raise text-ink" : "text-faint hover:text-dim")
               }
             >
               {tab.label}
@@ -1077,7 +1139,7 @@ function TaskManagerPanel({
           ) : (
             <div className="flex flex-col gap-2">
               {shown.map((t) => (
-                <TaskRow key={t.id} task={t} me={me} now={now} onRetry={() => retry(t.id)} onCancel={() => cancel(t.id)} />
+                <TaskRow key={t.id} task={t} me={me} now={now} onRetry={() => retry(t.id)} onCancel={() => cancel(t.id)} onLaunchNow={() => launchNow(t.id)} />
               ))}
             </div>
           )}
@@ -1086,9 +1148,26 @@ function TaskManagerPanel({
         {/* footer — bulk actions */}
         <div className="flex items-center justify-between gap-2 border-t border-line px-4 py-2.5">
           <span className="text-[10.5px] text-faint">
-            {counts.running > 0 ? "Building on the server…" : counts.active > 0 ? "Queued on the server" : "Idle"}
+            {counts.running > 0
+              ? "Building on the server…"
+              : counts.active > 0
+                ? "Queued on the server"
+                : counts.scheduled > 0
+                  ? `${counts.scheduled} scheduled`
+                  : "Idle"}
           </span>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            {scheduledMine > 0 ? (
+              <button
+                type="button"
+                onClick={cancelScheduled}
+                data-action="cancel-scheduled"
+                className="flex items-center gap-1.5 rounded-md border border-accent/30 px-2 py-1 text-[11.5px] font-medium text-[#9db8ff] transition-colors hover:bg-accent/10"
+              >
+                <XIcon className="h-3.5 w-3.5" />
+                Cancel scheduled ({scheduledMine})
+              </button>
+            ) : null}
             {cancelable > 0 ? (
               <button
                 type="button"
@@ -1147,12 +1226,14 @@ function TaskRow({
   now,
   onRetry,
   onCancel,
+  onLaunchNow,
 }: {
   task: ViewTask;
   me: string | null;
   now: number;
   onRetry: () => void;
   onCancel: () => void;
+  onLaunchNow: () => void;
 }) {
   const mine = !!me && task.owner === me;
   const stages = stagesFor(task.kind);
@@ -1163,6 +1244,8 @@ function TaskRow({
   const stale = task.eff === "stale";
   const running = task.eff === "running";
   const queued = task.eff === "queued";
+  // The server holds it for its scheduled moment: nothing runs yet, and the owner may send it now.
+  const held = !!task.held && task.scheduledAt != null;
   // A failed/canceled row the server flagged retryable shows Retry; a queued server row shows
   // Cancel — both owner-only. A created-campaign partial (retry cleared) shows the non-retryable
   // marker instead.
@@ -1186,17 +1269,20 @@ function TaskRow({
             : "Interrupted — session went offline"
           : running
             ? stages[idx]?.label ?? "Working…"
-            : "Queued on the server";
+            : held
+              ? `Scheduled · ${scheduleWhen(task.scheduledAt as number, now)} · ${scheduleIn(task.scheduledAt as number, now)}`
+              : "Queued on the server";
 
   return (
     <div
+      data-held={held ? "1" : undefined}
       className={
         "animate-row-in rounded-xl border bg-surface2/40 p-3 transition-colors " +
-        (canceled ? "border-line" : error ? "border-danger/30" : stale ? "border-warn/30" : done ? "border-launch/25" : "border-line")
+        (canceled ? "border-line" : error ? "border-danger/30" : stale ? "border-warn/30" : done ? "border-launch/25" : held ? "border-accent/25" : "border-line")
       }
     >
       <div className="flex items-start gap-2.5">
-        <StatusDot eff={task.eff} canceled={canceled} />
+        {held ? <CalendarIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#9db8ff]" /> : <StatusDot eff={task.eff} canceled={canceled} />}
         <div className="min-w-0 flex-1">
           <p className="truncate text-[12.5px] font-medium text-ink" title={task.name}>
             {task.name || "Untitled campaign"}
@@ -1219,7 +1305,18 @@ function TaskRow({
               Clone
             </a>
           ) : null}
-          <span className="font-mono text-[10.5px] tabular-nums text-faint">{fmtElapsed(elapsed)}</span>
+          {held ? null : <span className="font-mono text-[10.5px] tabular-nums text-faint">{fmtElapsed(elapsed)}</span>}
+          {held && canCancel ? (
+            <button
+              type="button"
+              onClick={onLaunchNow}
+              data-action="launch-now"
+              data-tip="Launch it right now instead of waiting"
+              className="tip rounded-md border border-launch/40 bg-launch/10 px-1.5 py-0.5 text-[10.5px] font-semibold text-launch2 transition-colors hover:bg-launch/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+            >
+              Launch now
+            </button>
+          ) : null}
           {canRetry ? (
             <button
               type="button"
@@ -1234,7 +1331,7 @@ function TaskRow({
             <button
               type="button"
               onClick={onCancel}
-              data-tip="Cancel this queued launch"
+              data-tip={held ? "Cancel this scheduled launch" : "Cancel this queued launch"}
               aria-label="Cancel"
               className="tip rounded-md border border-line px-1.5 py-0.5 text-[10.5px] font-medium text-faint transition-colors hover:border-warn/40 hover:text-warn focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
             >
@@ -1270,7 +1367,7 @@ function TaskRow({
                     ? "bg-accent"
                     : running && i === idx
                       ? "bg-accent/70 animate-pulse"
-                      : queued && i === idx
+                      : queued && !held && i === idx
                         ? "bg-accent/50 animate-pulse"
                         : "bg-line2";
           return <span key={s.key} className={"h-1 flex-1 rounded-full transition-colors duration-300 " + cls} />;
@@ -1281,7 +1378,7 @@ function TaskRow({
         <span
           className={
             "flex items-center gap-1.5 truncate text-[11px] " +
-            (done ? "text-launch2" : canceled ? "text-dim" : error ? "text-danger" : stale ? "text-warn" : "text-dim")
+            (done ? "text-launch2" : canceled ? "text-dim" : error ? "text-danger" : stale ? "text-warn" : held ? "text-[#9db8ff]" : "text-dim")
           }
         >
           {error || stale ? <AlertIcon className="h-3 w-3 shrink-0" /> : null}
